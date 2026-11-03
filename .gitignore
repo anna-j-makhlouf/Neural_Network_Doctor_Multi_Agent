@@ -1,8 +1,48 @@
-.venv/
-__pycache__/
+# Secrets and local environment files
 .env
 .env.*
 !.env.example
+
+# Python virtual environments
+.venv/
+.venv*/
+venv/
+env/
+ENV/
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Notebook and operating-system artifacts
 .ipynb_checkpoints/
 .DS_Store
-*.pyc
+
+# Generated models and checkpoints
+*.keras
+*.h5
+*.hdf5
+*.ckpt
+checkpoints/
+models/
+
+# Training and experiment artifacts
+artifacts/
+training_artifacts/
+experiment_outputs/
+runs/
+tmp/
+.tmp/
+
+# Local vector database storage
+.chroma/
+chroma/
+chroma_db/
+vector_store/

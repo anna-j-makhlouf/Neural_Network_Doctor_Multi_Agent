@@ -1,0 +1,14 @@
+# Intended Python range: 3.10-3.13; resolution verified on Python 3.11.
+langgraph>=1.1,<2.0
+langchain>=1.1,<2.0
+langchain-core>=1.1,<2.0
+langchain-google-genai>=4.0,<5.0
+langchain-chroma>=1.0,<2.0
+pydantic>=2.10,<3.0
+tensorflow>=2.21,<2.22
+scikit-learn>=1.6,<2.0
+pandas>=2.2,<4.0
+numpy>=1.26,<3.0
+matplotlib>=3.8,<4.0
+python-dotenv>=1.0,<2.0
+pytest>=8.0,<10.0

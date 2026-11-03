@@ -67,9 +67,14 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-In development.
+Task 1 (project initialization) is implemented. The repository currently provides
+the Python package structure, dependency and environment configuration, a setup
+verification script, and setup tests.
 
-Features listed above are planned and should not be considered implemented until verified.
+The neural-network inspection, agents, LangGraph workflow, RAG, model
+modification, training, evaluation, and memory features remain planned. They
+should not be considered implemented until their later project tasks are
+completed and verified.
 
 ## Development Documentation
 
@@ -77,9 +82,51 @@ Features listed above are planned and should not be considered implemented until
 - [Testing Plan](TESTING_PLAN.md)
 - [Codex Instructions](AGENTS.md)
 
-## Installation
+## Development Setup
 
-Installation instructions will be added after the project foundation is implemented.
+Python 3.11 is recommended and is the version used to resolve and test the Task
+1 dependencies. The package metadata permits Python 3.10 through 3.13. Python
+3.14 is not currently supported by this project.
+
+Create and activate a virtual environment:
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+```
+
+Install the application dependencies and the local package:
+
+```bash
+python -m pip install -r requirements.txt
+python -m pip install --editable . --no-deps
+```
+
+Copy the environment template and add your own Gemini API key when API work is
+needed:
+
+```bash
+cp .env.example .env
+```
+
+Never commit `.env`. A key is optional for Task 1, and no Gemini request is made
+by the setup verifier or tests.
+
+Verify the environment and run the setup tests:
+
+```bash
+python scripts/verify_setup.py
+pytest tests/test_project_setup.py -v
+```
+
+The verifier prints `PASS` for satisfied requirements, `FAIL` for essential
+setup problems, and `WARNING` when the optional API key is absent. It returns a
+nonzero exit status only when an essential setup check fails.
+
+On macOS, the standard TensorFlow dependency uses the CPU configuration. Linux
+environments such as Google Colab can use the same base requirements;
+platform-specific GPU configuration is intentionally outside Task 1.
 
 ## Usage
 
