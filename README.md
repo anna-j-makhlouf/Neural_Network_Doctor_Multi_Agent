@@ -90,6 +90,16 @@ Python 3.11 is recommended and is the version used to resolve and test the Task
 
 Create and activate a virtual environment:
 
+If `.venv` already exists, check its interpreter with `.venv/bin/python --version`.
+When it is not Python 3.11, move it to a backup name first (choose a name that
+does not already exist), then create the new environment. A virtual environment
+cannot be converted to a different Python version in place.
+
+```bash
+.venv/bin/python --version
+mv .venv .venv-previous  # Only if .venv exists and uses the wrong Python version.
+```
+
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
@@ -117,7 +127,7 @@ Verify the environment and run the setup tests:
 
 ```bash
 python scripts/verify_setup.py
-pytest tests/test_project_setup.py -v
+python -m pytest tests/test_project_setup.py -v
 ```
 
 The verifier prints `PASS` for satisfied requirements, `FAIL` for essential
