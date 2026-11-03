@@ -67,14 +67,34 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-Task 1 (project initialization) is implemented. The repository currently provides
-the Python package structure, dependency and environment configuration, a setup
-verification script, and setup tests.
+Task 1 (project initialization) and Task 2A (shared state) are implemented.
+The repository currently provides the Python package structure, dependency and
+environment configuration, a setup verifier, and a validated Pydantic state.
 
 The neural-network inspection, agents, LangGraph workflow, RAG, model
-modification, training, evaluation, and memory features remain planned. They
-should not be considered implemented until their later project tasks are
-completed and verified.
+modification, training, evaluation, and memory features remain planned. Task 2B
+will build and test the graph nodes and edges.
+
+## Shared State (Task 2A)
+
+`DoctorState` in `src/neural_network_doctor/graph/state.py` holds model and
+dataset references, small metric summaries, agent findings, experiment results,
+workflow status, and LangChain conversation messages. It does not hold Keras
+model objects, datasets, or tensors, so the data can be serialized for future
+workflow stages.
+
+Pydantic validates input types and rejects nonfinite metric values. Accuracy,
+precision, recall, F1, and AUC are represented on a 0–1 scale; an optimization
+objective specifies whether its metric is minimized or maximized. The state
+starts with no fabricated results and permits at most three experiments by
+default. `with_updates(...)` creates a validated copy while keeping unrelated
+fields. State fields cannot be reassigned directly; code should also avoid
+mutating nested lists and dictionaries in place.
+
+Task 2B must decide how graph updates accumulate `messages` and
+`experiment_history`; without reducers, LangGraph replaces these fields when a
+node updates them. Graph execution, routing, and checkpointing have not yet
+been implemented or tested.
 
 ## Development Documentation
 

@@ -1,0 +1,220 @@
+# Task 2A — Design and Implement Shared LangGraph State
+
+You are working on the existing **AI Neural Network Doctor** repository.
+
+Task 1 has been completed and verified locally on macOS Apple Silicon using Python 3.11.18. The setup verifier passed, `pip check` found no conflicts, TensorFlow 2.21.0 successfully executed a tensor operation, and all 8 existing pytest tests passed.
+
+We are splitting Task 2 from `PROJECT_PLAN.md` into two subtasks:
+
+- **Task 2A (current):** Define, validate, and test the shared Pydantic state.
+- **Task 2B (later):** Build the LangGraph `StateGraph`, nodes, edges, and execution tests.
+
+**Implement only Task 2A. Do not start Task 2B or Task 3.**
+
+## 1. Read the project documentation
+
+First read:
+
+- `AGENTS.md`
+- `PROJECT_PLAN.md`
+- `TESTING_PLAN.md`
+- `README.md`
+- `pyproject.toml`
+
+Inspect the existing source tree and preserve all working Task 1 functionality.
+
+Follow the existing architecture and coding conventions.
+
+## 2. Understand the project's purpose
+
+The AI Neural Network Doctor is a multi-agent LangGraph application that will eventually:
+
+1. Inspect an existing TensorFlow/Keras classification model.
+2. Diagnose possible training and performance problems.
+3. Retrieve relevant evidence through vectorized RAG.
+4. Propose structured modifications.
+5. Apply validated changes using Python tools.
+6. Retrain and evaluate the model.
+7. Compare experiment results with the baseline.
+8. Repeat up to three experiments.
+9. Produce a final report and retain the best model.
+
+The system will include four distinct LLM agents:
+
+- Diagnosis Agent
+- Research Agent
+- Modification Agent
+- Evaluation Agent
+
+These components will communicate through a shared state.
+
+## 3. Implement the shared state
+
+Create a dedicated module:
+
+`src/neural_network_doctor/graph/state.py`
+
+Use a Pydantic `BaseModel` as the main shared-state definition, satisfying the COE548 requirement.
+
+Prefer a clear name such as `DoctorState`.
+
+Design the state to support future tasks without overengineering it.
+
+Include appropriately typed fields for the following information:
+
+### Input information
+- A model reference or model identifier.
+- Model architecture summary.
+- Training history and evaluation metrics.
+- Dataset information.
+- User's optimization objective.
+
+### Agent outputs
+- Diagnosis findings.
+- Research evidence or recommendations.
+- Proposed model modifications.
+- Evaluation findings and decisions.
+
+### Experiment tracking
+- Baseline metrics.
+- Experiment history.
+- Current experiment number.
+- Maximum experiment count, defaulting to 3.
+- Best experiment or model reference.
+- Best validation score, when known.
+
+### Workflow information
+- Current stage or status.
+- Errors and warnings.
+- Final summary or report.
+- A field or structure to support future LangChain conversation messages, including `HumanMessage`, `AIMessage`, and `ToolMessage`.
+
+Use sensible defaults so a minimal valid state can be created before every piece of information is available.
+
+Prefer precise, explicit types instead of `Any`, except where interoperability with LangChain or LangGraph genuinely requires it.
+
+Use nested Pydantic models only where they improve clarity. Avoid creating a large collection of unnecessary schemas.
+
+## 4. Validation and design requirements
+
+The state must enforce the following invariants:
+
+- `max_experiments` must be a positive integer.
+- `current_experiment` must never be negative.
+- Experiment counts must remain consistent with the configured experiment limit.
+- Numeric metrics must reject invalid values such as NaN and infinity.
+- Accuracy-like metrics should be validated according to their documented scale.
+- Invalid required input types should produce understandable Pydantic validation errors.
+
+Keep optional input fields optional until their corresponding workflow stages need them.
+
+Do not create fictional baseline values, diagnoses, research citations, experiment results, or best-model references.
+
+Choose one documented metric representation (for example, validation accuracy on a 0–1 scale), while allowing room for future loss metrics and optimization objectives.
+
+Do not assume that a larger score is always better: loss must be minimized, while accuracy is maximized.
+
+For future serialization and checkpointing, store metadata, identifiers, and small structured results rather than full Keras model instances, datasets, or large tensors.
+
+The actual model and dataset handling will be implemented in later tasks.
+
+## 5. LangGraph compatibility
+
+Design the state so it can be used in a future LangGraph `StateGraph`.
+
+Consider how separate graph nodes will update state fields without accidentally overwriting unrelated information.
+
+Keep state mutation behavior predictable.
+
+If message accumulation or append-only experiment history would require LangGraph reducers, document that requirement clearly for Task 2B rather than implementing a graph now.
+
+Do not claim that checkpointing, conditional routing, or full graph compatibility has been tested before those features are implemented.
+
+## 6. Automated testing
+
+Create a new test module:
+
+`tests/test_graph_state.py`
+
+Test at least the following:
+
+1. Creating a valid minimal state.
+2. Default maximum experiment count equals 3.
+3. Creating a state with valid model and metric information.
+4. Rejecting a negative experiment counter.
+5. Rejecting a zero or negative experiment limit.
+6. Rejecting experiment counters exceeding the limit.
+7. Rejecting invalid numeric metrics such as NaN and infinity.
+8. Accepting valid diagnosis information.
+9. Accepting valid research evidence.
+10. Accepting valid modification proposals.
+11. Recording valid experiment results.
+12. Serializing and deserializing the state without losing relevant information.
+13. Handling missing optional input safely.
+14. Preserving existing valid data during a controlled state update.
+
+Test behavior, not merely whether fields exist.
+
+Use pytest and small, deterministic fixtures.
+
+Do not call Gemini, train TensorFlow models, or access external services.
+
+## 7. Run regression tests
+
+Run:
+
+```bash
+python -m pytest tests/test_graph_state.py -v
+python -m pytest tests/test_project_setup.py -v
+python -m pytest -v
+```
+
+If the actual execution environment has incompatible or missing dependencies, report the exact issue. Do not claim success without running the tests.
+
+## 8. Documentation
+
+Update the README minimally to describe the shared state if appropriate.
+
+Document:
+
+- What `DoctorState` represents.
+- How state is validated.
+- Why model objects and datasets are not stored directly in state.
+- Which parts of Task 2 remain unimplemented.
+
+Do not mark Task 2 complete yet.
+
+## 9. Strict scope boundaries
+
+Do NOT:
+
+- Build a `StateGraph` yet.
+- Create graph nodes or edges.
+- Connect Gemini.
+- Implement any of the four LLM agents.
+- Implement RAG.
+- Train or modify neural networks.
+- Add a Streamlit interface.
+- Implement memory or checkpointing.
+- Rewrite existing working files unnecessarily.
+- Add dependencies unless genuinely necessary.
+- Commit or push changes without my approval.
+
+Do not execute destructive commands.
+
+## 10. Required final report
+
+At the end, provide:
+
+1. Files created or modified.
+2. Explanation of the shared-state design.
+3. Any important design tradeoffs.
+4. Tests executed and their actual results.
+5. Confirmation that Task 1 tests still pass, if verified.
+6. Known limitations.
+7. Exact local commands to reproduce the tests.
+8. What remains for Task 2B.
+
+**Stop after Task 2A. Wait for my review before continuing.**
+
+The objective is a clean, validated shared-state foundation that the four agents can reliably use in later tasks.
