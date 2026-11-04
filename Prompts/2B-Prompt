@@ -1,0 +1,275 @@
+# Task 2B — Implement and Test the LangGraph Foundation
+
+You are continuing development of the **AI Neural Network Doctor** project.
+
+Task 1 has been completed and verified. Task 2A implemented the shared Pydantic state in:
+
+`src/neural_network_doctor/graph/state.py`
+
+We are now implementing **Task 2B**, the second half of Task 2 in `PROJECT_PLAN.md`.
+
+Your goal is to build a minimal, executable LangGraph workflow demonstrating how nodes communicate through the existing validated `DoctorState`.
+
+## 1. Read the existing project
+
+Before coding, read:
+
+- `AGENTS.md`
+- `PROJECT_PLAN.md`
+- `TESTING_PLAN.md`
+- `README.md`
+- `src/neural_network_doctor/graph/state.py`
+- `tests/test_graph_state.py`
+
+Inspect the existing project structure and installed LangGraph version.
+
+Preserve the working Task 1 and Task 2A implementations.
+
+Do not redesign `DoctorState` unless a small, justified compatibility adjustment is necessary.
+
+## 2. Implement the LangGraph workflow
+
+Create these modules or an equivalent minimal structure:
+
+```text
+src/neural_network_doctor/graph/
+    __init__.py
+    state.py
+    nodes.py
+    workflow.py
+
+scripts/
+    demo_graph.py
+
+tests/
+    test_graph_workflow.py
+```
+
+Use the actual LangGraph library and its `StateGraph` API.
+
+Use our existing Pydantic `DoctorState` as the shared graph state.
+
+Implement a graph with this execution sequence:
+
+START
+→ Inspection
+→ Diagnosis
+→ Research
+→ Modification
+→ Evaluation
+→ END
+
+These are temporary workflow-stage nodes, NOT actual LLM agents.
+
+They must demonstrate orchestration and state updates without pretending to perform neural-network diagnosis, research, modification, or evaluation.
+
+## 3. Implement demonstration nodes
+
+Each node must:
+
+- Accept the shared state.
+- Perform a simple, deterministic operation.
+- Return an appropriate state update.
+- Preserve information produced by previous nodes.
+- Be independently testable.
+
+Example behavior:
+
+**Inspection node**
+- Set the stage to `inspection`.
+- Record that model inspection is not implemented yet.
+- Do not inspect real Keras models.
+
+**Diagnosis node**
+- Set the stage to `diagnosis`.
+- Do not invent overfitting, underfitting, or other diagnoses.
+- Record that actual diagnosis requires the future Diagnosis Agent.
+
+**Research node**
+- Set the stage to `research`.
+- Do not create fabricated research sources or evidence.
+
+**Modification node**
+- Set the stage to `modification`.
+- Do not create fake modification proposals or change any models.
+
+**Evaluation node**
+- Mark the demonstration workflow as finished.
+- Do not invent evaluation metrics, experiment results, or successful improvements.
+
+It is acceptable to use clearly labeled execution-trace messages to demonstrate that each node ran.
+
+Do not store fake neural-network results in actual diagnosis, research, modification, or experiment fields.
+
+## 4. State management and reducers
+
+This is a critical part of Task 2B.
+
+The existing `DoctorState` uses a frozen Pydantic model and contains:
+
+- `messages`
+- `experiment_history`
+- `current_experiment`
+- `stage`
+- Other shared fields.
+
+Investigate how LangGraph handles partial updates when using a Pydantic `BaseModel` state.
+
+Make sure:
+
+1. The graph compiles correctly.
+2. Nodes return updates in the supported LangGraph format.
+3. Existing state fields are not accidentally erased.
+4. Pydantic validation is enforced at the appropriate boundaries.
+5. Message history can accumulate without losing earlier messages.
+6. Experiment history has a clearly documented update strategy.
+7. Running a basic graph does not accidentally increment the experiment counter.
+
+For messages, prefer an officially supported LangGraph reducer such as `add_messages` if compatible with the existing Pydantic schema.
+
+For experiment history, choose either a safe append reducer or explicit complete-list replacement, and document why.
+
+Avoid adding duplicated entries during repeated execution.
+
+Do not introduce custom complex state management unless necessary.
+
+Be especially careful: successful LangGraph compilation does not automatically prove that every partial state update is fully validated by Pydantic. Test invalid state updates explicitly.
+
+## 5. Graph construction
+
+Create a reusable function such as:
+
+```python
+build_doctor_graph()
+```
+
+It should construct and compile the workflow.
+
+Use named graph nodes and explicit edges.
+
+Keep graph construction separate from node implementation.
+
+Do not compile a new graph inside every node.
+
+Do not introduce conditional loops yet. Those are planned for Task 15.
+
+Do not introduce `MemorySaver` yet. That is planned for Task 17.
+
+## 6. Demonstration script
+
+Create:
+
+`scripts/demo_graph.py`
+
+The script should:
+
+1. Create a minimal valid `DoctorState`.
+2. Build the workflow.
+3. Invoke it.
+4. Display the sequence of executed stages.
+5. Display the resulting state and relevant messages.
+6. Clearly indicate that all workflow nodes are placeholders.
+
+It must not require an API key, network requests, training data, or GPU access.
+
+Do not print large or irrelevant objects.
+
+## 7. Tests
+
+Create:
+
+`tests/test_graph_workflow.py`
+
+Include tests for:
+
+1. Successful graph construction and compilation.
+2. Correct execution order.
+3. Every placeholder node being reached.
+4. Correct final stage.
+5. Shared state updates being visible to subsequent nodes.
+6. Existing input fields being preserved.
+7. No fabricated diagnosis findings.
+8. No fabricated research evidence.
+9. No fabricated modification proposals.
+10. No fabricated training or evaluation results.
+11. Message history accumulation.
+12. Preservation of preexisting messages.
+13. Correct experiment-history update behavior.
+14. No accidental experiment-counter increments.
+15. Invalid input or updates being rejected through appropriate validation boundaries.
+16. Repeatable execution without unintended state leakage.
+
+Keep tests deterministic and independent of Gemini.
+
+Tests should check meaningful behavior, not simply whether functions or files exist.
+
+## 8. Run tests and demo
+
+Run:
+
+```bash
+python -m pytest tests/test_graph_workflow.py -v
+python -m pytest tests/test_graph_state.py -v
+python -m pytest tests/test_project_setup.py -v
+python -m pytest -v
+python scripts/demo_graph.py
+```
+
+Report the exact outcomes.
+
+If a test fails, fix the underlying issue rather than removing the test or weakening its assertions.
+
+Do not falsely report successful tests.
+
+## 9. Documentation
+
+Update README with a short section explaining:
+
+- How the graph is built.
+- Which nodes currently exist.
+- How shared state flows between nodes.
+- How messages and experiment history are updated.
+- How to execute the demonstration.
+- Why the nodes are placeholders rather than real LLM agents.
+
+Explain any small changes made to `DoctorState`.
+
+## 10. Strict boundaries
+
+Do NOT implement:
+
+- Gemini API integration.
+- Real LLM agents.
+- RAG retrieval.
+- Actual model inspection.
+- Neural-network modification.
+- TensorFlow training.
+- Conditional improvement loops.
+- LangGraph memory/checkpointing.
+- Streamlit.
+- Features from later numbered tasks.
+
+Do not make unrelated changes.
+
+Do not introduce new dependencies unless absolutely necessary.
+
+Do not modify or delete `gpu_test.ipynb` or unrelated notebooks.
+
+Do not commit or push changes without approval.
+
+## 11. Final report
+
+After finishing, report:
+
+1. Files created or modified.
+2. Graph structure and node execution sequence.
+3. How `DoctorState` is integrated.
+4. How message and experiment history updates are handled.
+5. Tests executed, with exact pass/fail counts.
+6. Demonstration output.
+7. Remaining limitations.
+8. Any architectural concerns to address before Task 3.
+
+Stop after Task 2B and wait for review.
+
+**Success criterion:** A real LangGraph `StateGraph` executes reliably, shares validated state across placeholder nodes, preserves existing information, and passes the relevant automated tests without calling any LLM.

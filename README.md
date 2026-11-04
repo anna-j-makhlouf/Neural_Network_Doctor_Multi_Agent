@@ -67,13 +67,13 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-Task 1 (project initialization) and Task 2A (shared state) are implemented.
-The repository currently provides the Python package structure, dependency and
-environment configuration, a setup verifier, and a validated Pydantic state.
+Task 1 (project initialization) and Task 2 (shared state, graph foundation, and
+metric standardization) are implemented. The repository provides a validated
+Pydantic state, a deterministic LangGraph demonstration, and a Keras metric
+normalizer.
 
-The neural-network inspection, agents, LangGraph workflow, RAG, model
-modification, training, evaluation, and memory features remain planned. Task 2B
-will build and test the graph nodes and edges.
+Real neural-network inspection, LLM agents, RAG, model modification, training,
+evaluation, conditional routing, and memory remain planned.
 
 ## Shared State (Task 2A)
 
@@ -83,18 +83,68 @@ workflow status, and LangChain conversation messages. It does not hold Keras
 model objects, datasets, or tensors, so the data can be serialized for future
 workflow stages.
 
-Pydantic validates input types and rejects nonfinite metric values. Accuracy,
-precision, recall, F1, and AUC are represented on a 0–1 scale; an optimization
-objective specifies whether its metric is minimized or maximized. The state
+Pydantic validates input types and rejects nonfinite metric values. The state
 starts with no fabricated results and permits at most three experiments by
 default. `with_updates(...)` creates a validated copy while keeping unrelated
 fields. State fields cannot be reassigned directly; code should also avoid
 mutating nested lists and dictionaries in place.
 
-Task 2B must decide how graph updates accumulate `messages` and
-`experiment_history`; without reducers, LangGraph replaces these fields when a
-node updates them. Graph execution, routing, and checkpointing have not yet
-been implemented or tested.
+## Standardized Metrics (Task 2C)
+
+`StandardMetrics` has four explicit fields: `validation_accuracy` (0–1),
+`validation_loss` (any finite float), and optional `training_accuracy` (0–1)
+and `training_loss` (any finite float). At least one validation metric must be
+measured. Missing individual measurements remain `None`. `MetricHistory` uses
+the same field names for optional per-epoch series. Baseline, latest validation
+evaluation, and experiment results use `StandardMetrics`; a result must contain
+the metric selected by `OptimizationObjective`. The objective supports
+`validation_accuracy` (maximize) and `validation_loss` (minimize).
+
+`normalize_keras_evaluation(...)` in `src/neural_network_doctor/utils/metrics.py`
+accepts a dictionary of measured Keras evaluation results, such as one returned
+by `model.evaluate(..., return_dict=True)`. It maps `loss` to
+`validation_loss`, and one of `accuracy`, `binary_accuracy`,
+`categorical_accuracy`, or `sparse_categorical_accuracy` to
+`validation_accuracy`. Multiple accuracy aliases, unknown custom metrics, and
+invalid values raise errors. It does not evaluate a model. A baseline or latest
+evaluation may lack the selected objective metric while data is incomplete;
+comparison must wait until that metric is measured. Future inspection tools
+must convert raw Keras training history into `MetricHistory` before putting it
+in state; there is no training-history normalizer yet.
+
+## Placeholder Graph (Task 2B)
+
+`build_doctor_graph()` in `src/neural_network_doctor/graph/workflow.py` compiles
+a `StateGraph(DoctorState)` with explicit edges:
+
+`START → inspection → diagnosis → research → modification → evaluation → END`
+
+Each node receives the current validated state and returns only its changed
+fields. The nodes write a stage and a clearly labeled trace message. They do
+not inspect models, call an LLM, retrieve sources, propose changes, or produce
+experiment results.
+
+The `messages` field uses LangGraph's `add_messages` reducer, so new messages
+accumulate and repeated placeholder messages with the same ID replace their
+previous copy. `experiment_history` uses complete-list replacement rather than
+an append reducer. No placeholder node changes it; future experiment code must
+validate the new list together with `current_experiment` before returning both
+fields as an update. This avoids duplicate entries when a node runs again.
+
+Use `invoke_doctor_graph(...)` for validated graph input and output. LangGraph
+validates Pydantic state when it enters a node, but it does not validate a
+final node's partial update before returning raw graph output. The invocation
+helper performs that final check. Conditional routing and checkpointing remain
+for later tasks.
+
+Run the demonstration after installing the project:
+
+```bash
+python scripts/demo_graph.py
+```
+
+Expected output includes the five placeholder stage names in order, a final
+stage of `finished`, and an experiment counter of `0`.
 
 ## Development Documentation
 

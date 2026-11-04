@@ -1,8 +1,8 @@
 """Validated, serializable data shared by future workflow stages.
 
-Task 2B must choose LangGraph reducers for ``messages`` and
-``experiment_history`` before nodes return append-only partial updates.
-Without reducers, a graph update replaces the entire value of either field.
+LangGraph merges ``messages`` by ID with ``add_messages``. Experiment history
+uses explicit complete-list replacement; callers must validate the updated
+counter and list together before returning that graph update.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -19,38 +20,15 @@ from pydantic import (
     StrictInt,
     StrictStr,
     StringConstraints,
-    field_validator,
     model_validator,
 )
+
+from neural_network_doctor.utils.metrics import MetricHistory, StandardMetrics
 
 
 NonEmptyStr = Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1)]
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 PositiveInt = Annotated[StrictInt, Field(gt=0)]
-MetricValues = dict[NonEmptyStr, FiniteFloat]
-
-
-def _is_unit_interval_metric(name: str) -> bool:
-    """Recognize common classification scores reported on a 0–1 scale."""
-    normalized = name.lower()
-    for prefix in ("train_", "val_", "validation_", "test_"):
-        if normalized.startswith(prefix):
-            normalized = normalized[len(prefix) :]
-            break
-    unit_interval_names = {"acc", "accuracy", "precision", "recall", "f1", "f1_score", "auc"}
-    unit_interval_suffixes = (
-        "_accuracy", "_precision", "_recall", "_f1", "_f1_score", "_auc"
-    )
-    return normalized in unit_interval_names or normalized.endswith(unit_interval_suffixes)
-
-
-def _validate_metric_values(values: MetricValues) -> MetricValues:
-    for name, value in values.items():
-        if _is_unit_interval_metric(name) and not 0 <= value <= 1:
-            raise ValueError(f"{name} must be on a 0–1 scale")
-    return values
-
-
 class _StateRecord(BaseModel):
     """Prevent field reassignment; use validated copies for state changes."""
 
@@ -60,17 +38,16 @@ class _StateRecord(BaseModel):
 class OptimizationObjective(_StateRecord):
     """Metric to optimize and its explicit direction."""
 
-    metric_name: NonEmptyStr
+    metric_name: Literal["validation_accuracy", "validation_loss"]
     direction: Literal["minimize", "maximize"]
     description: NonEmptyStr | None = None
 
     @model_validator(mode="after")
     def check_direction(self) -> OptimizationObjective:
-        metric = self.metric_name.lower()
-        if _is_unit_interval_metric(metric) and self.direction != "maximize":
-            raise ValueError(f"{self.metric_name} must be maximized")
-        if (metric == "loss" or metric.endswith("_loss")) and self.direction != "minimize":
-            raise ValueError(f"{self.metric_name} must be minimized")
+        if self.metric_name == "validation_accuracy" and self.direction != "maximize":
+            raise ValueError("validation_accuracy must be maximized")
+        if self.metric_name == "validation_loss" and self.direction != "minimize":
+            raise ValueError("validation_loss must be minimized")
         return self
 
 
@@ -103,13 +80,8 @@ class ExperimentResult(_StateRecord):
     """Small validation result for one completed experiment."""
 
     experiment_number: PositiveInt
-    validation_metrics: MetricValues = Field(min_length=1)
+    validation_metrics: StandardMetrics
     model_ref: NonEmptyStr | None = None
-
-    @field_validator("validation_metrics")
-    @classmethod
-    def check_metrics(cls, values: MetricValues) -> MetricValues:
-        return _validate_metric_values(values)
 
 
 class DoctorState(_StateRecord):
@@ -117,13 +89,14 @@ class DoctorState(_StateRecord):
 
     ``current_experiment`` counts attempts started, including unsuccessful ones;
     zero means no improvement experiment has started. History contains completed
-    results only. Keras objects, datasets, and tensors must stay outside state.
+    results only. Metric summaries use ``StandardMetrics`` and per-epoch series
+    use ``MetricHistory``. Keras objects, datasets, and tensors stay outside state.
     """
 
     model_ref: NonEmptyStr | None = None
     architecture_summary: NonEmptyStr | None = None
-    training_history: dict[NonEmptyStr, list[FiniteFloat]] = Field(default_factory=dict)
-    evaluation_metrics: MetricValues = Field(default_factory=dict)
+    training_history: MetricHistory | None = None
+    evaluation_metrics: StandardMetrics | None = None
     dataset_ref: NonEmptyStr | None = None
     dataset_summary: NonEmptyStr | None = None
     optimization_objective: OptimizationObjective | None = None
@@ -134,7 +107,7 @@ class DoctorState(_StateRecord):
     evaluation_findings: list[NonEmptyStr] = Field(default_factory=list)
     evaluation_decision: Literal["continue", "stop"] | None = None
 
-    baseline_metrics: MetricValues = Field(default_factory=dict)
+    baseline_metrics: StandardMetrics | None = None
     experiment_history: list[ExperimentResult] = Field(default_factory=list)
     current_experiment: NonNegativeInt = 0
     max_experiments: PositiveInt = 3
@@ -154,24 +127,7 @@ class DoctorState(_StateRecord):
     errors: list[NonEmptyStr] = Field(default_factory=list)
     warnings: list[NonEmptyStr] = Field(default_factory=list)
     final_report: NonEmptyStr | None = None
-    messages: list[AnyMessage] = Field(default_factory=list)
-
-    @field_validator("evaluation_metrics", "baseline_metrics")
-    @classmethod
-    def check_metrics(cls, values: MetricValues) -> MetricValues:
-        return _validate_metric_values(values)
-
-    @field_validator("training_history")
-    @classmethod
-    def check_training_history(
-        cls, values: dict[str, list[float]]
-    ) -> dict[str, list[float]]:
-        for name, observations in values.items():
-            if _is_unit_interval_metric(name):
-                for value in observations:
-                    if not 0 <= value <= 1:
-                        raise ValueError(f"{name} must be on a 0–1 scale")
-        return values
+    messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_experiments(self) -> DoctorState:
@@ -187,10 +143,21 @@ class DoctorState(_StateRecord):
                     "experiment_history numbers must increase and not exceed current_experiment"
                 )
             previous_number = number
-        if self.best_validation_score is not None and self.optimization_objective:
-            _validate_metric_values(
-                {self.optimization_objective.metric_name: self.best_validation_score}
-            )
+        if self.optimization_objective is not None:
+            selected_metric = self.optimization_objective.metric_name
+            for result in self.experiment_history:
+                if getattr(result.validation_metrics, selected_metric) is None:
+                    raise ValueError(
+                        f"experiment {result.experiment_number} must include {selected_metric}"
+                    )
+            if (
+                selected_metric == "validation_accuracy"
+                and self.best_validation_score is not None
+                and not 0 <= self.best_validation_score <= 1
+            ):
+                raise ValueError("best_validation_score must be on a 0–1 scale")
+        elif self.best_validation_score is not None:
+            raise ValueError("best_validation_score requires optimization_objective")
         return self
 
     def with_updates(self, **changes: object) -> DoctorState:

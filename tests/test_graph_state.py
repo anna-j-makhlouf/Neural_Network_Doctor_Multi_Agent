@@ -14,6 +14,7 @@ from neural_network_doctor.graph.state import (
     OptimizationObjective,
     ResearchEvidence,
 )
+from neural_network_doctor.utils.metrics import MetricHistory, StandardMetrics
 
 
 def test_minimal_state_has_no_fabricated_results() -> None:
@@ -23,7 +24,7 @@ def test_minimal_state_has_no_fabricated_results() -> None:
     assert state.current_experiment == 0
     assert state.model_ref is None
     assert state.optimization_objective is None
-    assert state.baseline_metrics == {}
+    assert state.baseline_metrics is None
     assert state.experiment_history == []
     assert state.best_model_ref is None
     assert state.best_validation_score is None
@@ -34,19 +35,25 @@ def test_valid_inputs_and_metrics() -> None:
     state = DoctorState(
         model_ref="saved/model.keras",
         architecture_summary="Two dense layers",
-        training_history={"loss": [0.8, 0.5], "val_accuracy": [0.4, 0.7]},
-        evaluation_metrics={"test_accuracy": 0.68, "test_loss": 0.55},
+        training_history=MetricHistory(
+            training_loss=[0.8, 0.5], validation_accuracy=[0.4, 0.7]
+        ),
+        evaluation_metrics=StandardMetrics(
+            validation_accuracy=0.68, validation_loss=0.55
+        ),
         dataset_ref="dataset-1",
         dataset_summary="100 labeled examples",
         optimization_objective=OptimizationObjective(
-            metric_name="val_loss", direction="minimize"
+            metric_name="validation_loss", direction="minimize"
         ),
-        baseline_metrics={"val_loss": 0.6, "val_accuracy": 0.65},
+        baseline_metrics=StandardMetrics(
+            validation_loss=0.6, validation_accuracy=0.65
+        ),
     )
 
     assert state.optimization_objective.direction == "minimize"
-    assert state.training_history["val_accuracy"][-1] == 0.7
-    assert state.baseline_metrics["val_loss"] == 0.6
+    assert state.training_history.validation_accuracy[-1] == 0.7
+    assert state.baseline_metrics.validation_loss == 0.6
 
 
 @pytest.mark.parametrize("counter", [-1, True, "1"])
@@ -69,34 +76,39 @@ def test_counter_cannot_exceed_limit() -> None:
 @pytest.mark.parametrize("invalid", [math.nan, math.inf, -math.inf])
 def test_nonfinite_metrics_are_rejected(invalid: float) -> None:
     with pytest.raises(ValidationError, match="baseline_metrics"):
-        DoctorState(baseline_metrics={"val_loss": invalid})
+        DoctorState(baseline_metrics={"validation_loss": invalid})
     with pytest.raises(ValidationError, match="training_history"):
-        DoctorState(training_history={"loss": [invalid]})
+        DoctorState(training_history={"training_loss": [invalid]})
     with pytest.raises(ValidationError, match="best_validation_score"):
         DoctorState(best_validation_score=invalid)
 
 
 @pytest.mark.parametrize("invalid", [-0.01, 1.01])
-def test_accuracy_like_metrics_use_zero_to_one_scale(invalid: float) -> None:
-    with pytest.raises(ValidationError, match="val_accuracy must be on a 0–1 scale"):
-        DoctorState(baseline_metrics={"val_accuracy": invalid})
-    with pytest.raises(ValidationError, match="val_accuracy must be on a 0–1 scale"):
-        DoctorState(training_history={"val_accuracy": [invalid, 0.5]})
-    with pytest.raises(ValidationError, match="val_accuracy must be on a 0–1 scale"):
+def test_accuracy_metrics_use_zero_to_one_scale(invalid: float) -> None:
+    with pytest.raises(ValidationError, match="validation_accuracy"):
+        DoctorState(baseline_metrics={"validation_accuracy": invalid})
+    with pytest.raises(ValidationError, match="validation_accuracy"):
+        DoctorState(training_history={"validation_accuracy": [invalid, 0.5]})
+    with pytest.raises(ValidationError, match="validation_accuracy"):
         DoctorState(
             current_experiment=1,
             experiment_history=[
-                ExperimentResult(experiment_number=1, validation_metrics={"val_accuracy": invalid})
+                ExperimentResult(
+                    experiment_number=1,
+                    validation_metrics={"validation_accuracy": invalid},
+                )
             ],
         )
 
 
 def test_objective_direction_respects_accuracy_and_loss() -> None:
-    with pytest.raises(ValidationError, match="val_loss must be minimized"):
-        OptimizationObjective(metric_name="val_loss", direction="maximize")
-    with pytest.raises(ValidationError, match="val_accuracy must be maximized"):
-        OptimizationObjective(metric_name="val_accuracy", direction="minimize")
-    assert OptimizationObjective(metric_name="val_accuracy", direction="maximize")
+    with pytest.raises(ValidationError, match="validation_loss must be minimized"):
+        OptimizationObjective(metric_name="validation_loss", direction="maximize")
+    with pytest.raises(ValidationError, match="validation_accuracy must be maximized"):
+        OptimizationObjective(metric_name="validation_accuracy", direction="minimize")
+    assert OptimizationObjective(metric_name="validation_accuracy", direction="maximize")
+    with pytest.raises(ValidationError, match="metric_name"):
+        OptimizationObjective(metric_name="custom_accuracy", direction="maximize")
 
 
 def test_invalid_input_types_have_useful_validation_errors() -> None:
@@ -150,14 +162,17 @@ def test_supported_proposals_keep_typed_parameters() -> None:
 def test_valid_experiment_result_and_best_score() -> None:
     state = DoctorState(
         optimization_objective=OptimizationObjective(
-            metric_name="val_accuracy", direction="maximize"
+            metric_name="validation_accuracy", direction="maximize"
         ),
-        baseline_metrics={"val_accuracy": 0.6},
+        baseline_metrics={"validation_accuracy": 0.6},
         current_experiment=1,
         experiment_history=[
             ExperimentResult(
                 experiment_number=1,
-                validation_metrics={"val_accuracy": 0.72, "val_loss": 0.5},
+                validation_metrics={
+                    "validation_accuracy": 0.72,
+                    "validation_loss": 0.5,
+                },
                 model_ref="model-experiment-1.keras",
             )
         ],
@@ -167,24 +182,28 @@ def test_valid_experiment_result_and_best_score() -> None:
         evaluation_decision="stop",
     )
 
-    assert state.experiment_history[0].validation_metrics["val_accuracy"] == 0.72
+    assert state.experiment_history[0].validation_metrics.validation_accuracy == 0.72
     assert state.best_validation_score == 0.72
     assert state.evaluation_decision == "stop"
 
 
 def test_best_accuracy_score_respects_objective_scale() -> None:
-    with pytest.raises(ValidationError, match="val_accuracy must be on a 0–1 scale"):
+    with pytest.raises(ValidationError, match="best_validation_score must be on a 0–1 scale"):
         DoctorState(
             optimization_objective=OptimizationObjective(
-                metric_name="val_accuracy", direction="maximize"
+                metric_name="validation_accuracy", direction="maximize"
             ),
             best_validation_score=1.2,
         )
 
 
 def test_history_rejects_future_and_duplicate_experiments() -> None:
-    first = ExperimentResult(experiment_number=1, validation_metrics={"val_loss": 0.5})
-    duplicate = ExperimentResult(experiment_number=1, validation_metrics={"val_loss": 0.4})
+    first = ExperimentResult(
+        experiment_number=1, validation_metrics={"validation_loss": 0.5}
+    )
+    duplicate = ExperimentResult(
+        experiment_number=1, validation_metrics={"validation_loss": 0.4}
+    )
     with pytest.raises(ValidationError, match="experiment_history"):
         DoctorState(current_experiment=0, experiment_history=[first])
     with pytest.raises(ValidationError, match="numbers must increase"):
@@ -195,7 +214,7 @@ def test_json_round_trip_preserves_results_and_message_types() -> None:
     state = DoctorState(
         model_ref="model.keras",
         optimization_objective=OptimizationObjective(
-            metric_name="val_loss", direction="minimize"
+            metric_name="validation_loss", direction="minimize"
         ),
         diagnosis_findings=[DiagnosisFinding(issue="Overfitting", evidence="Metric gap")],
         research_evidence=[
@@ -208,7 +227,9 @@ def test_json_round_trip_preserves_results_and_message_types() -> None:
         ],
         current_experiment=1,
         experiment_history=[
-            ExperimentResult(experiment_number=1, validation_metrics={"val_loss": 0.5})
+            ExperimentResult(
+                experiment_number=1, validation_metrics={"validation_loss": 0.5}
+            )
         ],
         messages=[
             HumanMessage(content="Investigate model"),
@@ -258,19 +279,22 @@ def test_direct_field_assignment_is_rejected_without_changing_state() -> None:
 def test_controlled_update_validates_and_preserves_existing_data() -> None:
     original = DoctorState(
         model_ref="baseline.keras",
-        baseline_metrics={"val_accuracy": 0.6},
+        baseline_metrics={"validation_accuracy": 0.6},
         messages=[HumanMessage(content="Improve validation accuracy")],
     )
     updated = original.with_updates(
         current_experiment=1,
         experiment_history=[
-            ExperimentResult(experiment_number=1, validation_metrics={"val_accuracy": 0.7})
+            ExperimentResult(
+                experiment_number=1,
+                validation_metrics={"validation_accuracy": 0.7},
+            )
         ],
         stage="evaluation",
     )
 
     assert updated.model_ref == "baseline.keras"
-    assert updated.baseline_metrics == {"val_accuracy": 0.6}
+    assert updated.baseline_metrics.validation_accuracy == 0.6
     assert isinstance(updated.messages[0], HumanMessage)
     assert original.current_experiment == 0
     assert original.experiment_history == []

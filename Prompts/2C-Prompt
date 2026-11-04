@@ -1,0 +1,132 @@
+# Task 2C — Refactor Metric Validation and Standardization
+
+You are working on the AI Neural Network Doctor repository.
+
+Tasks 1 and 2A are complete, and Task 2B implements the initial LangGraph workflow.
+
+Before implementing Gemini integration, we want to simplify and improve the metric handling.
+
+## 1. Read the existing implementation
+
+Read:
+- `AGENTS.md`
+- `PROJECT_PLAN.md`
+- `TESTING_PLAN.md`
+- `src/neural_network_doctor/graph/state.py`
+- The existing LangGraph workflow and node files
+- All relevant tests
+
+Preserve the existing architecture and functionality.
+
+## 2. Problem to fix
+
+The current code uses `_is_unit_interval_metric()` to identify metrics by searching their names for prefixes and suffixes.
+
+We want to avoid relying on arbitrary metric naming conventions.
+
+Our application will eventually receive a Keras classification model, training dataset, and validation dataset.
+
+Our own Python tools will evaluate the model and standardize its metrics before passing them into the shared LangGraph state.
+
+Therefore, we can define the internal metric names and validation rules explicitly.
+
+## 3. Implement standardized metrics
+
+For the initial version, support:
+
+- `validation_accuracy`: finite float between 0 and 1.
+- `validation_loss`: finite float; allow values above 1 and do not assume every loss is nonnegative.
+- `training_accuracy`: optional finite float between 0 and 1.
+- `training_loss`: optional finite float.
+
+Prefer a simple Pydantic schema with clearly defined fields.
+
+Do not use metric-name suffix detection for these internal fields.
+
+Make optional fields genuinely optional when their values are unavailable.
+
+Ensure that optimization objectives correctly specify whether the selected metric is maximized or minimized.
+
+## 4. Standardize Keras evaluation results
+
+Create a small, focused metric-normalization module that will later be reusable by our model-inspection and evaluation tools.
+
+It should:
+
+1. Accept Keras-style evaluation results as a dictionary.
+2. Recognize only explicitly supported accuracy aliases, such as `accuracy`, `binary_accuracy`, `categorical_accuracy`, and `sparse_categorical_accuracy`.
+3. Map supported names to `validation_accuracy`.
+4. Map the actual Keras `loss` result to `validation_loss`.
+5. Handle missing metrics clearly.
+6. Detect ambiguous or conflicting accuracy metrics rather than silently choosing one.
+7. Reject invalid numeric values, including NaN and infinity.
+8. Reject unsupported custom metrics unless their semantics are explicitly configured.
+9. Never fabricate a metric that was not measured or calculated.
+
+Keep this module independent of live model evaluation for now. It should normalize supplied metric dictionaries, not call `model.evaluate()` or train models.
+
+## 5. Integrate with the existing shared state
+
+Review the existing `DoctorState`, `OptimizationObjective`, `ExperimentResult`, and baseline/evaluation metric fields.
+
+Make minimal, coherent changes so that:
+
+- Agents receive standardized metrics.
+- The chosen optimization objective refers to a supported metric.
+- Experiment results can be compared consistently.
+- Pydantic validation remains strict.
+- Existing experiment-history and graph-message behavior remains correct.
+- The existing LangGraph workflow continues to run.
+
+Avoid maintaining two competing metric representations unless there is a documented reason.
+
+If a full conversion of every historical metric field would create unnecessary complexity, implement the smallest safe design and clearly explain the remaining migration work.
+
+## 6. Testing
+
+Add or update tests covering:
+
+- Valid accuracy and loss.
+- Accuracy below 0 or above 1.
+- Loss greater than 1.
+- Missing accuracy or loss.
+- Binary accuracy aliases.
+- Categorical accuracy aliases.
+- Unsupported custom metrics.
+- Ambiguous/conflicting aliases.
+- NaN and infinity.
+- Serialization and deserialization.
+- Existing experiment-validation rules.
+- Existing LangGraph workflow execution.
+
+Run the entire pytest suite and the Task 2B demonstration.
+
+Do not weaken or delete existing tests merely to make them pass. Update tests only when the expected behavior intentionally changes.
+
+## 7. Strict boundaries
+
+Do NOT:
+
+- Implement Gemini.
+- Implement new agents.
+- Implement RAG.
+- Train or modify a neural network.
+- Redesign the LangGraph workflow unnecessarily.
+- Add unrelated dependencies.
+- Delete existing notebooks.
+- Commit or push without approval.
+
+## 8. Final report
+
+Provide:
+
+1. Files changed.
+2. Previous metric behavior versus new behavior.
+3. Explanation of the standardized metric schema.
+4. Exact test commands and actual results.
+5. Remaining limitations.
+6. Confirmation that existing Task 1, 2A, and 2B behavior is preserved, if verified.
+
+**Stop after completing this refactor. Do not proceed to Task 3.**
+
+Our priority is a simple, reliable metric interface that future Python tools and LLM agents can use without guessing the meanings of metric names.
