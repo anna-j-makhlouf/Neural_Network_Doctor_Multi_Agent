@@ -1,0 +1,300 @@
+"""Offline tests for deterministic diagnosis evidence and the isolated graph."""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock
+
+import httpx
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_google_genai.chat_models import GoogleAuthenticationError, GoogleRateLimitError
+from pydantic import SecretStr, ValidationError
+import pytest
+
+from neural_network_doctor.agents.diagnosis import (
+    DiagnosisReport, DiagnosisValidationError, build_diagnosis_evidence,
+    has_diagnostic_measurements, validate_diagnosis_report,
+)
+from neural_network_doctor.graph.diagnosis_workflow import (
+    INSUFFICIENT_EVIDENCE, build_diagnosis_graph, invoke_diagnosis_graph,
+)
+from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState
+from neural_network_doctor.utils.gemini import GeminiConfig, GeminiConfigurationError, create_gemini_client
+from neural_network_doctor.utils.metrics import MetricHistory, StandardMetrics
+
+
+def _client(response: object = None, error: Exception | None = None) -> MagicMock:
+    client = MagicMock()
+    runnable = client.with_structured_output.return_value
+    if error is None:
+        runnable.invoke.return_value = response
+    else:
+        runnable.invoke.side_effect = error
+    return client
+
+
+def _paired_state() -> DoctorState:
+    return DoctorState(
+        model_ref="fictional.keras",
+        architecture_summary="Two dense hidden layers.",
+        evaluation_metrics=StandardMetrics(
+            training_accuracy=0.97, validation_accuracy=0.71,
+            training_loss=0.10, validation_loss=0.88,
+        ),
+    )
+
+
+def test_paired_evaluation_gaps_and_missing_fields() -> None:
+    evidence = build_diagnosis_evidence(_paired_state())
+    observations = evidence["latest_evaluation"]["observations"]
+    assert observations["training_minus_validation_accuracy"] == pytest.approx(0.26)
+    assert observations["validation_minus_training_loss"] == pytest.approx(0.78)
+    only_validation = DoctorState(evaluation_metrics=StandardMetrics(validation_accuracy=0.68))
+    record = build_diagnosis_evidence(only_validation)["latest_evaluation"]
+    assert record["observations"] == {}
+    assert "training_accuracy" not in record["metrics"]
+    assert has_diagnostic_measurements(build_diagnosis_evidence(only_validation))
+
+
+def test_history_observations_use_one_based_epochs_and_same_epoch_gaps() -> None:
+    state = DoctorState(training_history=MetricHistory(
+        training_accuracy=[0.60, 0.80, 0.90, 0.91],
+        validation_accuracy=[0.55, 0.79, 0.75, 0.72],
+        training_loss=[0.8, 0.5, 0.3, 0.2],
+        validation_loss=[0.9, 0.4, 0.5, 0.7],
+    ))
+    observation = build_diagnosis_evidence(state)["training_history"]["observations"]
+    assert observation["training_loss_initial"] == 0.8
+    assert observation["training_loss_final"] == 0.2
+    assert observation["validation_loss_change_first_to_last"] == pytest.approx(-0.2)
+    assert observation["final_training_minus_validation_accuracy"] == pytest.approx(0.19)
+    assert observation["final_validation_minus_training_loss"] == pytest.approx(0.5)
+    assert observation["best_validation_loss"] == {"value": 0.4, "epoch": 2}
+    assert observation["best_validation_accuracy"] == {"value": 0.79, "epoch": 2}
+    assert observation["validation_loss_rose_last_three_epochs"] is True
+
+
+def test_separate_history_baseline_and_latest_evaluation_are_not_blended() -> None:
+    state = DoctorState(
+        training_history=MetricHistory(training_accuracy=[0.9]),
+        baseline_metrics=StandardMetrics(validation_accuracy=0.6),
+        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
+    )
+    evidence = build_diagnosis_evidence(state)
+    assert evidence["training_history"]["observations"] == {"training_accuracy_initial": 0.9, "training_accuracy_final": 0.9}
+    assert evidence["baseline_evaluation"]["observations"] == {}
+    assert evidence["latest_evaluation"]["observations"] == {}
+
+
+def test_unconfigured_custom_metrics_are_not_treated_as_diagnostic_evidence() -> None:
+    state = DoctorState(
+        evaluation_metrics=StandardMetrics(additional_metrics={"custom_score": 0.9}),
+        training_history=MetricHistory(additional_metrics={"custom_score": [0.8, 0.9]}),
+    )
+    evidence = build_diagnosis_evidence(state)
+    assert not has_diagnostic_measurements(evidence)
+    factory = MagicMock()
+    result = invoke_diagnosis_graph(state, client_factory=factory)
+    factory.assert_not_called()
+    assert result.diagnosis_summary == INSUFFICIENT_EVIDENCE
+
+
+def test_extreme_finite_losses_do_not_create_infinite_derived_observations() -> None:
+    state = DoctorState(
+        evaluation_metrics=StandardMetrics(training_loss=-1e308, validation_loss=1e308),
+        training_history=MetricHistory(validation_loss=[-1e308, 1e308]),
+    )
+    evidence = build_diagnosis_evidence(state)
+    assert "validation_minus_training_loss" not in evidence["latest_evaluation"]["observations"]
+    assert "validation_loss_change_first_to_last" not in evidence["training_history"]["observations"]
+    json.dumps(evidence, allow_nan=False)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_input_is_rejected_by_existing_state_schema(value: float) -> None:
+    with pytest.raises(ValidationError):
+        DoctorState(evaluation_metrics={"validation_loss": value})
+
+
+def test_valid_structured_report_multiple_findings_and_serialization() -> None:
+    evidence = build_diagnosis_evidence(_paired_state())
+    report = validate_diagnosis_report({
+        "findings": [
+            {"issue": "Possible overfitting", "evidence": "Training accuracy is 0.97 and validation accuracy is 0.71.", "certainty": "suspected"},
+            {"issue": "Validation loss exceeds training loss", "evidence": "Validation loss is 0.88; training loss is 0.10.", "certainty": "confirmed"},
+        ],
+        "summary": "The paired accuracy and loss values show a gap.",
+    }, evidence)
+    assert isinstance(report, DiagnosisReport)
+    assert all(isinstance(item, DiagnosisFinding) for item in report.findings)
+    assert DiagnosisReport.model_validate_json(report.model_dump_json()) == report
+
+
+@pytest.mark.parametrize("finding", [
+    {"issue": "Problem", "evidence": "Observed 0.71", "certainty": "certain"},
+    {"issue": "Problem", "certainty": "suspected"},
+    {"issue": "Problem", "evidence": "  ", "certainty": "suspected"},
+])
+def test_invalid_finding_structure_is_rejected(finding: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        validate_diagnosis_report({"findings": [finding], "summary": "Some concern"}, build_diagnosis_evidence(_paired_state()))
+
+
+@pytest.mark.parametrize("claim", [
+    "Validation accuracy is 0.98.",
+    "Validation accuracy is 98%.",
+    "The model has convolutional layers.",
+])
+def test_unsupported_numeric_or_architecture_claim_is_rejected(claim: str) -> None:
+    with pytest.raises(DiagnosisValidationError):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Possible problem", "evidence": claim, "certainty": "suspected"}],
+            "summary": "Review the observations.",
+        }, build_diagnosis_evidence(_paired_state()))
+
+
+def test_confirmed_root_cause_is_rejected_but_observed_fact_is_allowed() -> None:
+    evidence = build_diagnosis_evidence(_paired_state())
+    with pytest.raises(DiagnosisValidationError, match="causal"):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Overfitting caused by too many neurons", "evidence": "Training accuracy is 0.97.", "certainty": "confirmed"}],
+            "summary": "Cause established.",
+        }, evidence)
+    report = validate_diagnosis_report({
+        "findings": [{"issue": "Validation accuracy is below training accuracy", "evidence": "0.71 is below 0.97.", "certainty": "confirmed"}],
+        "summary": "Measured accuracy gap.",
+    }, evidence)
+    assert report.findings[0].certainty == "confirmed"
+
+
+def test_metric_label_mismatch_is_rejected_even_if_number_exists_elsewhere() -> None:
+    with pytest.raises(DiagnosisValidationError, match="training_accuracy"):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Possible gap", "evidence": "Training accuracy is 0.71.", "certainty": "suspected"}],
+            "summary": "Review the metrics.",
+        }, build_diagnosis_evidence(_paired_state()))
+
+
+def test_graph_invokes_native_structured_model_and_replaces_duplicate_findings() -> None:
+    finding = {"issue": "Possible overfitting", "evidence": "Training accuracy is 0.97 and validation accuracy is 0.71.", "certainty": "suspected"}
+    client = _client({"findings": [finding, finding], "summary": "The paired results suggest a generalization gap."})
+    state = _paired_state().with_updates(warnings=["Existing warning"])
+    first = invoke_diagnosis_graph(state, client_factory=lambda: client)
+    second = invoke_diagnosis_graph(first, client_factory=lambda: client)
+    assert first.stage == second.stage == "diagnosis"
+    assert len(first.diagnosis_findings) == len(second.diagnosis_findings) == 1
+    assert second.diagnosis_summary == "The paired results suggest a generalization gap."
+    assert second.model_ref == state.model_ref
+    assert second.evaluation_metrics == state.evaluation_metrics
+    assert second.warnings == ["Existing warning"]
+    client.with_structured_output.assert_called_with(DiagnosisReport, method="json_schema")
+    args, kwargs = client.with_structured_output.return_value.invoke.call_args
+    assert isinstance(args[0][0], SystemMessage)
+    assert isinstance(args[0][1], HumanMessage)
+    assert kwargs["max_output_tokens"] == 512
+    payload = json.loads(args[0][1].content)
+    assert payload["latest_evaluation"]["metrics"]["validation_accuracy"] == 0.71
+    assert "GOOGLE_API_KEY" not in args[0][1].content
+    assert DoctorState.model_validate_json(second.model_dump_json()) == second
+
+
+def test_installed_gemini_client_prepares_schema_and_token_limit_offline() -> None:
+    config = GeminiConfig(
+        api_key=SecretStr("offline-test-only"), model="gemini-3.5-flash-lite",
+        temperature=0.2, timeout_seconds=30, retry_count=0,
+    )
+    client = create_gemini_client(config)
+    runnable = client.with_structured_output(DiagnosisReport, method="json_schema")
+    bound = runnable.steps[0]
+    # BaseChatModel consumes this LangSmith metadata before request preparation.
+    request_params = {key: value for key, value in bound.kwargs.items() if key != "ls_structured_output_format"}
+    with pytest.warns(UserWarning, match="fixed sampling defaults"):
+        request = client._prepare_request(
+            [HumanMessage(content="Offline schema check")],
+            max_output_tokens=512, **request_params,
+        )
+    generation = request["config"]
+    assert generation.response_mime_type == "application/json"
+    assert generation.max_output_tokens == 512
+    assert generation.response_json_schema["title"] == "DiagnosisReport"
+
+
+def test_underfitting_interpretation_is_suspected_and_missing_context_preserved() -> None:
+    state = DoctorState(evaluation_metrics=StandardMetrics(training_accuracy=0.52, validation_accuracy=0.50))
+    client = _client({
+        "findings": [{"issue": "Possible difficulty fitting the task", "evidence": "Training accuracy is 0.52 and validation accuracy is 0.50; class balance is unknown.", "certainty": "suspected"}],
+        "summary": "More task context is needed.",
+    })
+    result = invoke_diagnosis_graph(state, client_factory=lambda: client)
+    assert not result.errors
+    assert result.diagnosis_findings[0].certainty == "suspected"
+    assert "architecture_summary" not in build_diagnosis_evidence(state)
+    assert "training_history" not in build_diagnosis_evidence(state)
+
+
+def test_only_validation_accuracy_does_not_force_a_diagnosis() -> None:
+    state = DoctorState(evaluation_metrics=StandardMetrics(validation_accuracy=0.68))
+    client = _client({"findings": [], "summary": "Only validation accuracy is available; training behavior is unknown."})
+    result = invoke_diagnosis_graph(state, client_factory=lambda: client)
+    assert result.diagnosis_findings == []
+    assert result.diagnosis_summary.startswith("Only validation accuracy")
+    assert not result.errors
+
+
+def test_no_measurements_returns_explicit_insufficient_outcome_without_client() -> None:
+    factory = MagicMock()
+    state = DoctorState(architecture_summary="Two dense layers.")
+    first = invoke_diagnosis_graph(state, client_factory=factory)
+    second = invoke_diagnosis_graph(first, client_factory=factory)
+    factory.assert_not_called()
+    assert first.stage == "diagnosis"
+    assert first.diagnosis_findings == []
+    assert first.diagnosis_summary == INSUFFICIENT_EVIDENCE
+    assert second.warnings == [INSUFFICIENT_EVIDENCE]
+    assert not second.errors
+
+
+def test_missing_credentials_from_client_factory_are_reported_safely() -> None:
+    def missing_key() -> object:
+        raise GeminiConfigurationError("secret key is missing")
+
+    result = invoke_diagnosis_graph(_paired_state(), client_factory=missing_key)
+    assert result.diagnosis_findings == []
+    assert "configuration failed" in result.errors[-1]
+    assert "secret" not in result.errors[-1]
+
+
+@pytest.mark.parametrize(("error", "message"), [
+    (GeminiConfigurationError("secret"), "configuration failed"),
+    (GoogleAuthenticationError("secret"), "authentication failed"),
+    (GoogleRateLimitError("secret"), "rate limit"),
+    (TimeoutError("secret"), "timed out"),
+    (httpx.TimeoutException("secret"), "timed out"),
+    (NotImplementedError("secret"), "does not support structured"),
+])
+def test_provider_failures_are_safe_and_do_not_keep_stale_findings(error: Exception, message: str) -> None:
+    client = _client(error=error)
+    state = _paired_state().with_updates(
+        diagnosis_findings=[DiagnosisFinding(issue="Old result", evidence="Old evidence")],
+        diagnosis_summary="Old summary",
+    )
+    result = invoke_diagnosis_graph(state, client_factory=lambda: client)
+    assert result.stage == "input"
+    assert result.diagnosis_findings == []
+    assert result.diagnosis_summary is None
+    assert message in result.errors[-1]
+    assert "secret" not in result.errors[-1]
+
+
+@pytest.mark.parametrize("response", [None, {}, {"findings": [], "summary": " "}, {"findings": [{"issue": "Oops"}], "summary": "Oops"}])
+def test_malformed_structured_response_is_failure(response: object) -> None:
+    result = invoke_diagnosis_graph(_paired_state(), client_factory=lambda: _client(response))
+    assert result.diagnosis_findings == []
+    assert result.diagnosis_summary is None
+    assert "invalid or unsupported" in result.errors[-1]
+
+
+def test_isolated_graph_keeps_placeholder_graph_separate() -> None:
+    graph = build_diagnosis_graph(lambda: _client({"findings": [], "summary": "No claim."}))
+    assert "diagnosis_agent" in graph.get_graph().nodes
+    assert "research" not in graph.get_graph().nodes

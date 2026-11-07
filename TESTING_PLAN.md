@@ -84,13 +84,25 @@ live connectivity check; report it as unverified until a real call succeeds.
 ### Task 4: Diagnosis Agent
 
 Test:
-- Possible overfitting.
-- Possible underfitting.
-- Insufficient training information.
-- Invalid metrics.
+- Paired accuracy and loss gaps, history endpoints, best validation epochs,
+  recent loss increases, missing metrics, and nonfinite input rejection.
+- Source separation among baseline, latest evaluation, and training history.
+- Mocked possible overfitting and difficulty fitting a task, with conservative
+  certainty and no fabricated metrics.
+- Native structured-output invocation, schema validation, duplicate collapse,
+  serialization, unsupported numerical and architecture claims, and confirmed
+  causal-claim rejection.
+- No-model-call insufficient-evidence behavior, safe provider errors, and
+  preservation of unrelated `DoctorState` fields.
+- Existing placeholder graph, Task 3 Gemini demo tests, state, metrics,
+  experiment safety, setup verifier, and graph demonstration regressions.
 
 Expected result:
-Evidence-based diagnosis without fabricated information.
+Offline evidence-based diagnosis tests pass without a key. Run
+`python -m pytest tests/ -v`, `python scripts/demo_graph.py`, and
+`python scripts/verify_setup.py`. Run `python scripts/demo_diagnosis.py` only
+when intentionally making a live Gemini call; mocked tests do not prove live
+diagnosis connectivity or scientific correctness.
 
 ### Task 5: Research Agent
 

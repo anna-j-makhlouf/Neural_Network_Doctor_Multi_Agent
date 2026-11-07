@@ -67,13 +67,69 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-Task 1, Tasks 2A–2D, and the Task 3 Gemini integration are implemented. The
+Task 1, Tasks 2A–2D, the Task 3 Gemini integration, and the isolated Task 4
+Diagnosis Agent are implemented. The
 repository provides a validated Pydantic state, deterministic LangGraph
 demonstration, Keras metric normalizers, experiment safety interfaces, and a
 separate Gemini demonstration graph.
 
-Real neural-network inspection, LLM agents, RAG, model modification, training,
+Real neural-network inspection, the other LLM agents, RAG, model modification, training,
 evaluation, conditional routing, and memory remain planned.
+
+## Diagnosis Agent (Task 4)
+
+`src/neural_network_doctor/agents/diagnosis.py` accepts the existing
+`DoctorState` fields: architecture and dataset summaries, latest evaluation
+metrics, baseline metrics, per-epoch history, and the optimization objective.
+It computes paired accuracy and loss gaps only within one metric record or at
+the same history epoch. It also reports history endpoints, validation-loss
+change, best validation metric with a one-based epoch, and whether validation
+loss rose across the last three epochs. These are descriptions, not automatic
+diagnoses or universal thresholds. Baseline, latest evaluation, and history
+remain separate because they may represent different runs or checkpoints.
+Unconfigured additional metrics are omitted because their diagnostic meaning
+is unknown.
+
+The isolated graph in `src/neural_network_doctor/graph/diagnosis_workflow.py`
+uses the existing Gemini client factory and native JSON-schema structured
+output with a 512-token response budget. The response is validated as a
+`DiagnosisReport`, using the existing
+`DiagnosisFinding` schema. It rejects malformed findings, unsupported numeric
+claims (allowing 0.0005 for displayed rounding), metric/value mismatches in
+direct statements, unprovided architecture
+terms, and confirmed causal interpretations where detectable. Rejected output
+becomes a safe error and clears stale findings. A successful retry replaces the
+finding list and removes duplicates. `DoctorState.diagnosis_summary` stores the
+short report summary. With no measured metrics or history, the graph records an
+explicit insufficient-evidence summary and makes no API call.
+
+For example, synthetic training accuracy `0.97` and validation accuracy `0.71`
+could yield a finding shaped like:
+
+```json
+{"issue": "Possible overfitting", "evidence": "Training accuracy is 0.97 and validation accuracy is 0.71.", "certainty": "suspected"}
+```
+
+`suspected` means an interpretation consistent with the observations;
+`confirmed` is reserved for directly observed facts, such as one measured
+metric being below another. A gap alone does not prove a cause. The validator
+is a narrow check for obvious unsupported claims, not a general fact checker;
+it cannot verify all natural-language statements or that paired input metrics
+truly came from comparable runs. The caller must provide trustworthy metric
+provenance. There are no model inspection, dataset loading, training, or
+improvement tools in Task 4.
+
+Routine tests use mocked Gemini responses. To request a **live** diagnosis of
+clearly synthetic example data, with a configured `GOOGLE_API_KEY`, run:
+
+```bash
+python scripts/demo_diagnosis.py
+```
+
+The script prints the report summary, each issue, evidence, and certainty. It
+exits nonzero if the required live call fails. The original placeholder and
+Task 3 Gemini demonstration graphs remain separate. Task 5 will add the
+Research Agent; it is not included here.
 
 ## Shared State (Task 2A)
 

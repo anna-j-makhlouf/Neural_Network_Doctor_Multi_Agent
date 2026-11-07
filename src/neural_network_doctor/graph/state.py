@@ -135,6 +135,7 @@ class DoctorState(_StateRecord):
     optimization_objective: OptimizationObjective | None = None
 
     diagnosis_findings: list[DiagnosisFinding] = Field(default_factory=list)
+    diagnosis_summary: NonEmptyStr | None = None
     research_evidence: list[ResearchEvidence] = Field(default_factory=list)
     proposed_modifications: list[ModificationProposal] = Field(default_factory=list)
     evaluation_findings: list[NonEmptyStr] = Field(default_factory=list)
