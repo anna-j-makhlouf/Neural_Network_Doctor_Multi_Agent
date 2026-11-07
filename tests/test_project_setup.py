@@ -89,7 +89,13 @@ def test_gitignore_excludes_sensitive_and_generated_files(
 def test_env_example_contains_placeholder_only(project_root: Path) -> None:
     contents = (project_root / ".env.example").read_text(encoding="utf-8")
 
-    assert contents.strip() == "GOOGLE_API_KEY=your_gemini_api_key_here"
+    assert contents.splitlines() == [
+        "GOOGLE_API_KEY=your_gemini_api_key_here",
+        "GEMINI_MODEL=gemini-3.5-flash-lite",
+        "GEMINI_TEMPERATURE=0.2",
+        "GEMINI_TIMEOUT_SECONDS=30",
+        "GEMINI_MAX_RETRIES=2",
+    ]
 
 
 def test_verification_warns_safely_when_credentials_are_missing(

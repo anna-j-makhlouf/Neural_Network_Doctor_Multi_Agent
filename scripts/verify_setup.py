@@ -126,7 +126,8 @@ def check_google_api_key() -> None:
         return
 
     load_dotenv(PROJECT_ROOT / ".env", override=False)
-    if os.getenv("GOOGLE_API_KEY", "").strip():
+    key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if key and key != "your_gemini_api_key_here":
         _report("PASS", "GOOGLE_API_KEY is configured")
     else:
         _report(

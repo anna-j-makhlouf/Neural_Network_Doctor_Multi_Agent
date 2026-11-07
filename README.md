@@ -67,9 +67,10 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-Task 1 and Tasks 2A–2D are implemented. The repository provides a validated
-Pydantic state, deterministic LangGraph demonstration, Keras metric normalizers,
-and experiment safety interfaces.
+Task 1, Tasks 2A–2D, and the Task 3 Gemini integration are implemented. The
+repository provides a validated Pydantic state, deterministic LangGraph
+demonstration, Keras metric normalizers, experiment safety interfaces, and a
+separate Gemini demonstration graph.
 
 Real neural-network inspection, LLM agents, RAG, model modification, training,
 evaluation, conditional routing, and memory remain planned.
@@ -200,6 +201,60 @@ python scripts/demo_graph.py
 Expected output includes the five placeholder stage names in order, an execution
 trace, a final stage of `finished`, and an experiment counter of `0`.
 
+## Gemini Connection (Task 3)
+
+The Gemini demo uses `ChatGoogleGenerativeAI` through a reusable factory in
+`src/neural_network_doctor/utils/gemini.py`. Settings come from environment
+variables; `python-dotenv` fills missing values from the project `.env` file.
+Process environment variables take precedence. No client is constructed at
+module import, and the factory does not make a request. The separate graph in
+`src/neural_network_doctor/graph/gemini_workflow.py` creates a client only when
+invoked. It sends a real `HumanMessage` and stores a validated `AIMessage` in
+`DoctorState.messages` through the existing `add_messages` reducer. The
+five-stage placeholder graph remains offline.
+
+Create a Gemini API key in [Google AI Studio](https://aistudio.google.com/app/apikey)
+and put it in the ignored `.env` file as `GOOGLE_API_KEY=...`. Do not put a real
+key in `.env.example`. The [Google API key guide](https://ai.google.dev/gemini-api/docs/api-key)
+explains key setup and access. The defaults are:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GOOGLE_API_KEY` | Required for live calls | API authentication |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Stable text-capable model identifier |
+| `GEMINI_TEMPERATURE` | `0.2` | Sampling temperature, 0–2 |
+| `GEMINI_TIMEOUT_SECONDS` | `30` | Request timeout, 1–120 seconds |
+| `GEMINI_MAX_RETRIES` | `2` | Maximum total attempts, 1–3; `1` disables retries |
+
+The [Google model list](https://ai.google.dev/gemini-api/docs/models) documents
+current identifiers. The default model has a [free tier](https://ai.google.dev/gemini-api/docs/pricing)
+subject to account access and rate limits; an API call is made only when you run
+the live demo explicitly. Select another available model by changing
+`GEMINI_MODEL`.
+
+To make one live request:
+
+```bash
+python scripts/demo_gemini.py
+```
+
+Example output shape (the response text will vary):
+
+```text
+Calling Gemini model gemini-3.5-flash-lite...
+Gemini response:
+<actual model response>
+Gemini demo succeeded.
+```
+
+The script exits nonzero on missing credentials, authentication or permission
+errors, rate limits, timeouts, service errors, or an empty response. It prints
+safe error messages without the key. If a model is unavailable to the account,
+choose one shown in AI Studio. A rate limit may require waiting or checking
+quota. A timeout may require increasing `GEMINI_TIMEOUT_SECONDS` within the
+supported range. Ordinary pytest tests mock the model call and do not prove
+live connectivity; only a successful explicit demo does.
+
 ## Development Documentation
 
 - [Project Plan](PROJECT_PLAN.md)
@@ -237,15 +292,15 @@ python -m pip install -r requirements.txt
 python -m pip install --editable . --no-deps
 ```
 
-Copy the environment template and add your own Gemini API key when API work is
-needed:
+If `.env` does not exist, copy the template and add your own Gemini API key
+when live API work is needed:
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env
 ```
 
-Never commit `.env`. A key is optional for Task 1, and no Gemini request is made
-by the setup verifier or tests.
+Never commit `.env`. No Gemini request is made by the setup verifier or ordinary
+pytest tests.
 
 Verify the environment and run the setup tests:
 

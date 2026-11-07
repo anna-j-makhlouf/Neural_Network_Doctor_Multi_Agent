@@ -62,13 +62,18 @@ Run `python -m pytest tests/ -v` and `python scripts/demo_graph.py`.
 ### Task 3: Gemini
 
 Verify:
-- Gemini client initializes.
-- A simple prompt returns a response.
-- Invalid credentials produce a useful error.
-- Missing API key is handled safely.
+- Configuration rejects missing keys and invalid model, temperature, timeout,
+  and retry values without leaking credentials.
+- The client factory passes validated options to a mocked LangChain client.
+- A graph node invokes a mocked client with a real `HumanMessage`, accepts only
+  a nonempty `AIMessage`, and preserves prior state and messages.
+- Authentication, permission, rate limit, timeout, service, and malformed
+  response failures are visible without fabricated answers.
+- The existing placeholder graph and setup verifier still pass without a key.
 
 Expected result:
-Successful LLM invocation.
+All offline tests pass. Run `python scripts/demo_gemini.py` only for a deliberate
+live connectivity check; report it as unverified until a real call succeeds.
 
 ---
 
