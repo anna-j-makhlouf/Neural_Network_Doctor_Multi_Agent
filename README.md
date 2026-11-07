@@ -67,10 +67,9 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-Task 1 (project initialization) and Task 2 (shared state, graph foundation, and
-metric standardization) are implemented. The repository provides a validated
-Pydantic state, a deterministic LangGraph demonstration, and a Keras metric
-normalizer.
+Task 1 and Tasks 2A–2D are implemented. The repository provides a validated
+Pydantic state, deterministic LangGraph demonstration, Keras metric normalizers,
+and experiment safety interfaces.
 
 Real neural-network inspection, LLM agents, RAG, model modification, training,
 evaluation, conditional routing, and memory remain planned.
@@ -93,9 +92,15 @@ mutating nested lists and dictionaries in place.
 
 `StandardMetrics` has four explicit fields: `validation_accuracy` (0–1),
 `validation_loss` (any finite float), and optional `training_accuracy` (0–1)
-and `training_loss` (any finite float). At least one validation metric must be
-measured. Missing individual measurements remain `None`. `MetricHistory` uses
-the same field names for optional per-epoch series. Baseline, latest validation
+and `training_loss` (any finite float). It also has `additional_metrics`, a
+separate dictionary of named finite numeric evaluation results such as AUC.
+Additional metrics are preserved without guessed ranges or optimization
+directions; they cannot be selected as objectives. A result can contain only
+additional metrics, but it cannot complete an experiment whose selected
+objective metric is missing. Missing individual measurements remain `None`.
+`MetricHistory` uses the four standard names for optional per-epoch series and
+keeps other named series in `additional_metrics`. Every supplied series must be
+nonempty and have the same epoch count. Baseline, latest validation
 evaluation, and experiment results use `StandardMetrics`; a result must contain
 the metric selected by `OptimizationObjective`. The objective supports
 `validation_accuracy` (maximize) and `validation_loss` (minimize).
@@ -105,12 +110,58 @@ accepts a dictionary of measured Keras evaluation results, such as one returned
 by `model.evaluate(..., return_dict=True)`. It maps `loss` to
 `validation_loss`, and one of `accuracy`, `binary_accuracy`,
 `categorical_accuracy`, or `sparse_categorical_accuracy` to
-`validation_accuracy`. Multiple accuracy aliases, unknown custom metrics, and
-invalid values raise errors. It does not evaluate a model. A baseline or latest
+`validation_accuracy`. Multiple accuracy aliases and invalid values raise
+errors. Unknown named results are kept in `additional_metrics`, where they have
+no implied meaning. For example,
+`normalize_keras_evaluation({"loss": 0.4, "binary_accuracy": 0.8, "auc": 0.9})`
+returns standard validation loss `0.4`, standard accuracy `0.8`, and additional
+metric `{"auc": 0.9}`. It does not evaluate a model. A baseline or latest
 evaluation may lack the selected objective metric while data is incomplete;
 comparison must wait until that metric is measured. Future inspection tools
-must convert raw Keras training history into `MetricHistory` before putting it
-in state; there is no training-history normalizer yet.
+can use `normalize_keras_history(...)` to convert a Keras History object or its
+`.history` mapping into `MetricHistory`. For example, `{"loss": [0.8],
+"val_accuracy": [0.7]}` becomes `training_loss=[0.8]` and
+`validation_accuracy=[0.7]`, with the other standard fields `None`. A history
+key such as `val_auc` stays in `additional_metrics` under its original name;
+it is not assigned an accuracy range or optimization direction. Training and
+validation accuracy aliases are explicit, and malformed or ambiguous history
+series raise errors. Neither normalizer trains a model.
+
+## Experiment Safety (Task 2D)
+
+`start_experiment`, `record_completed_experiment`, and
+`record_failed_experiment` in `src/neural_network_doctor/graph/experiments.py`
+return validated partial state updates. `current_experiment` counts **started
+attempts**, including failed ones. `experiment_history` contains only completed
+measured results; `failed_experiments` records attempts that ended without a
+result. Both lists use complete-list replacement in graph updates. Apply each
+update together (or return it from a graph node); do not append to existing
+state lists in place. A pending attempt must be completed or failed before the
+next one starts. A completed result must include the selected standard metric.
+The best model reference changes only when a measured result has a model
+reference and beats the applicable prior score. A baseline with a model
+reference remains best when a new result is worse. An improved result without
+a model reference stays in history but cannot replace the retained model.
+
+`ExperimentProtocol` stores separate dataset and validation-split references,
+the optimization objective, training epoch budget, optional random seed, and `from_scratch` or
+`continue_weights` initialization. `assert_compatible(...)` compares all of
+these fields. When `DoctorState.experiment_protocol` is configured, recorded
+results must include an identical protocol. This is a comparison safeguard,
+not a training implementation.
+
+`ModelCapabilities` and `validate_supported_modification(...)` in
+`src/neural_network_doctor/utils/capabilities.py` define the initial support
+boundary. The first version targets single-input, single-output Keras
+classification models without custom layers. The planned modification
+categories are learning rate, dropout, L2, layer width, and early stopping.
+The policy admits learning rate and early stopping proposals for supported
+Sequential or simple Functional models. It admits dropout, L2, and layer width
+proposals only for dense Sequential models. These modifications are not yet
+implemented. Subclassed models, arbitrary custom layers, and complex
+multi-input or multi-output models are outside this boundary. The interface
+checks declared capabilities only; trusted inspection and actual modification
+are later tasks.
 
 ## Placeholder Graph (Task 2B)
 
@@ -120,16 +171,19 @@ a `StateGraph(DoctorState)` with explicit edges:
 `START → inspection → diagnosis → research → modification → evaluation → END`
 
 Each node receives the current validated state and returns only its changed
-fields. The nodes write a stage and a clearly labeled trace message. They do
+fields. The nodes write a stage and a structured `ExecutionTrace` entry. They do
 not inspect models, call an LLM, retrieve sources, propose changes, or produce
 experiment results.
 
-The `messages` field uses LangGraph's `add_messages` reducer, so new messages
-accumulate and repeated placeholder messages with the same ID replace their
-previous copy. `experiment_history` uses complete-list replacement rather than
-an append reducer. No placeholder node changes it; future experiment code must
-validate the new list together with `current_experiment` before returning both
-fields as an update. This avoids duplicate entries when a node runs again.
+`messages` is reserved for actual LangChain user, assistant, system, and tool
+conversation messages and retains LangGraph's `add_messages` reducer. Placeholder
+nodes never add fake LLM messages. `execution_trace` uses complete-list
+replacement: inspection starts a fresh trace on every graph invocation, and
+later nodes return the full trace plus their entry. Retrying the latest node
+keeps its existing logical stage entry. Repeating the graph leaves
+one five-entry trace for the latest run and preserves genuine messages.
+`experiment_history` also uses complete-list replacement; lifecycle helpers
+validate their related fields together to avoid duplicate entries.
 
 Use `invoke_doctor_graph(...)` for validated graph input and output. LangGraph
 validates Pydantic state when it enters a node, but it does not validate a
@@ -143,8 +197,8 @@ Run the demonstration after installing the project:
 python scripts/demo_graph.py
 ```
 
-Expected output includes the five placeholder stage names in order, a final
-stage of `finished`, and an experiment counter of `0`.
+Expected output includes the five placeholder stage names in order, an execution
+trace, a final stage of `finished`, and an experiment counter of `0`.
 
 ## Development Documentation
 

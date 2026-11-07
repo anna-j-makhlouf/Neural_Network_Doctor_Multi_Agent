@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import ValidationError
@@ -56,11 +56,10 @@ def test_placeholder_nodes_return_only_valid_partial_updates(
 
     update = node(state)
 
-    assert set(update) == {"stage", "messages"}
+    assert set(update) == {"stage", "execution_trace"}
     assert update["stage"] == new_stage
-    assert isinstance(update["messages"][0], SystemMessage)
-    assert update["messages"][0].id == f"doctor-demo:{trace_name}"
-    assert f"received stage '{previous_stage}'" in update["messages"][0].content
+    assert update["execution_trace"][-1].node == trace_name
+    assert update["execution_trace"][-1].received_stage == previous_stage
     assert state.stage == previous_stage
     assert state.model_ref == "original.keras"
 
@@ -69,16 +68,11 @@ def test_full_run_exposes_previous_stage_to_each_node() -> None:
     result = workflow.invoke_doctor_graph(DoctorState())
 
     assert result.stage == "finished"
-    assert [message.id for message in result.messages] == [
-        f"doctor-demo:{name}" for name in STAGE_ORDER
+    assert [entry.node for entry in result.execution_trace] == STAGE_ORDER
+    assert [entry.received_stage for entry in result.execution_trace] == [
+        "input", "inspection", "diagnosis", "research", "modification"
     ]
-    assert [
-        f"received stage '{stage}'" in message.content
-        for message, stage in zip(
-            result.messages,
-            ["input", "inspection", "diagnosis", "research", "modification"],
-        )
-    ] == [True] * 5
+    assert result.messages == []
 
 
 def test_input_data_is_preserved_and_no_results_are_fabricated() -> None:
@@ -124,15 +118,48 @@ def test_messages_accumulate_after_preexisting_conversation() -> None:
 
     result = workflow.invoke_doctor_graph(initial)
 
-    assert len(result.messages) == 7
-    assert [type(message) for message in result.messages[:2]] == [
+    assert len(result.messages) == 2
+    assert [type(message) for message in result.messages] == [
         HumanMessage, ToolMessage
     ]
-    assert [message.content for message in result.messages[:2]] == [
+    assert [message.content for message in result.messages] == [
         user_message.content, tool_message.content
     ]
-    assert all(isinstance(message, SystemMessage) for message in result.messages[2:])
+    assert len(result.execution_trace) == 5
     assert len(initial.messages) == 2
+
+
+def test_trace_json_round_trip_and_repeated_run_reset() -> None:
+    initial = DoctorState(messages=[HumanMessage(content="Please inspect", id="user-1")])
+    first = workflow.invoke_doctor_graph(initial)
+    restored = DoctorState.model_validate_json(first.model_dump_json())
+    second = workflow.invoke_doctor_graph(restored)
+
+    assert restored == first
+    assert [entry.node for entry in second.execution_trace] == STAGE_ORDER
+    assert len(second.execution_trace) == 5
+    assert second.execution_trace[0].received_stage == "finished"
+    assert len(second.messages) == 1
+    assert isinstance(second.messages[0], HumanMessage)
+
+
+def test_repeated_placeholder_node_keeps_one_logical_trace_entry() -> None:
+    inspected = DoctorState().with_updates(**nodes.inspection_node(DoctorState()))
+    diagnosed = inspected.with_updates(**nodes.diagnosis_node(inspected))
+    repeated = diagnosed.with_updates(**nodes.diagnosis_node(diagnosed))
+    assert [entry.node for entry in repeated.execution_trace] == ["inspection", "diagnosis"]
+    assert repeated.execution_trace == diagnosed.execution_trace
+
+
+def test_messages_still_use_add_messages_reducer() -> None:
+    graph = StateGraph(DoctorState)
+    graph.add_node("reply", lambda _state: {"messages": [AIMessage(content="Done", id="reply-1")]})
+    graph.add_edge(START, "reply")
+    graph.add_edge("reply", END)
+    initial = DoctorState(messages=[HumanMessage(content="Inspect", id="user-1")])
+    output = DoctorState.model_validate(graph.compile().invoke(initial))
+    assert [type(message) for message in output.messages] == [HumanMessage, AIMessage]
+    assert output.execution_trace == []
 
 
 def test_experiment_history_is_preserved_without_new_entries_or_counter_changes() -> None:
@@ -158,7 +185,8 @@ def test_experiment_history_is_preserved_without_new_entries_or_counter_changes(
     assert second_result.experiment_history == [completed]
     assert first_result.current_experiment == second_result.current_experiment == 1
     assert second_result.best_model_ref == "experiment-1.keras"
-    assert len(second_result.messages) == len(first_result.messages) == 5
+    assert len(second_result.execution_trace) == len(first_result.execution_trace) == 5
+    assert second_result.messages == first_result.messages == []
 
 
 def test_reusing_compiled_graph_does_not_leak_state_between_runs() -> None:
@@ -169,7 +197,7 @@ def test_reusing_compiled_graph_does_not_leak_state_between_runs() -> None:
 
     assert first.model_ref == "first.keras"
     assert second.model_ref == "second.keras"
-    assert len(first.messages) == len(second.messages) == 5
+    assert len(first.execution_trace) == len(second.execution_trace) == 5
     assert first.model_dump() | {"model_ref": second.model_ref} == second.model_dump()
 
 

@@ -29,6 +29,8 @@ from neural_network_doctor.utils.metrics import MetricHistory, StandardMetrics
 NonEmptyStr = Annotated[StrictStr, StringConstraints(strip_whitespace=True, min_length=1)]
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 PositiveInt = Annotated[StrictInt, Field(gt=0)]
+
+
 class _StateRecord(BaseModel):
     """Prevent field reassignment; use validated copies for state changes."""
 
@@ -76,12 +78,43 @@ class ModificationProposal(_StateRecord):
     rationale: NonEmptyStr
 
 
+class ExperimentProtocol(_StateRecord):
+    """Settings that must match for direct experiment comparisons."""
+
+    dataset_ref: NonEmptyStr
+    validation_split_ref: NonEmptyStr
+    optimization_objective: OptimizationObjective
+    training_epochs: PositiveInt
+    random_seed: NonNegativeInt | None = None
+    initialization: Literal["from_scratch", "continue_weights"]
+
+    def assert_compatible(self, other: ExperimentProtocol) -> None:
+        if self != other:
+            raise ValueError("Experiment protocols are not compatible")
+
+
 class ExperimentResult(_StateRecord):
     """Small validation result for one completed experiment."""
 
     experiment_number: PositiveInt
     validation_metrics: StandardMetrics
     model_ref: NonEmptyStr | None = None
+    protocol: ExperimentProtocol | None = None
+
+
+class FailedExperiment(_StateRecord):
+    """An attempted experiment that finished without measured results."""
+
+    experiment_number: PositiveInt
+    error: NonEmptyStr
+
+
+class ExecutionTrace(_StateRecord):
+    """One placeholder node execution; the list is replaced on each update."""
+
+    node: Literal["inspection", "diagnosis", "research", "modification", "evaluation"]
+    received_stage: NonEmptyStr
+    note: NonEmptyStr
 
 
 class DoctorState(_StateRecord):
@@ -109,8 +142,10 @@ class DoctorState(_StateRecord):
 
     baseline_metrics: StandardMetrics | None = None
     experiment_history: list[ExperimentResult] = Field(default_factory=list)
+    failed_experiments: list[FailedExperiment] = Field(default_factory=list)
     current_experiment: NonNegativeInt = 0
     max_experiments: PositiveInt = 3
+    experiment_protocol: ExperimentProtocol | None = None
     best_model_ref: NonEmptyStr | None = None
     best_validation_score: FiniteFloat | None = None
 
@@ -128,6 +163,7 @@ class DoctorState(_StateRecord):
     warnings: list[NonEmptyStr] = Field(default_factory=list)
     final_report: NonEmptyStr | None = None
     messages: Annotated[list[AnyMessage], add_messages] = Field(default_factory=list)
+    execution_trace: list[ExecutionTrace] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_experiments(self) -> DoctorState:
@@ -143,6 +179,23 @@ class DoctorState(_StateRecord):
                     "experiment_history numbers must increase and not exceed current_experiment"
                 )
             previous_number = number
+        failed_numbers = [failure.experiment_number for failure in self.failed_experiments]
+        if failed_numbers != sorted(set(failed_numbers)) or any(
+            number > self.current_experiment for number in failed_numbers
+        ):
+            raise ValueError("failed_experiments numbers must be unique, increasing, and started")
+        if set(failed_numbers).intersection(
+            result.experiment_number for result in self.experiment_history
+        ):
+            raise ValueError("An experiment cannot be both failed and completed")
+        if self.experiment_protocol is not None:
+            if self.optimization_objective != self.experiment_protocol.optimization_objective:
+                raise ValueError("experiment_protocol objective must match optimization_objective")
+            if self.dataset_ref is not None and self.dataset_ref != self.experiment_protocol.dataset_ref:
+                raise ValueError("experiment_protocol dataset_ref must match state dataset_ref")
+            for result in self.experiment_history:
+                if result.protocol != self.experiment_protocol:
+                    raise ValueError("Completed experiment protocol must match experiment_protocol")
         if self.optimization_objective is not None:
             selected_metric = self.optimization_objective.metric_name
             for result in self.experiment_history:

@@ -53,6 +53,12 @@ Verify:
 Expected result:
 A working graph with observable state changes.
 
+Task 2D regression checks also cover Keras history normalization with additional
+named series, additional evaluation metrics, structured execution traces,
+attempt/completion/failure lifecycle updates, dataset and validation-split
+protocol compatibility, and declared model-support boundaries.
+Run `python -m pytest tests/ -v` and `python scripts/demo_graph.py`.
+
 ### Task 3: Gemini
 
 Verify:

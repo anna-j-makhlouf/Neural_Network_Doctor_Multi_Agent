@@ -11,7 +11,7 @@ def main() -> None:
     graph = build_doctor_graph()
     result = invoke_doctor_graph(initial_state, graph)
 
-    stages = [message.id.removeprefix("doctor-demo:") for message in result.messages]
+    stages = [entry.node for entry in result.execution_trace]
     print("Task 2B placeholder workflow (no model or LLM work)")
     print("Executed stages: " + " -> ".join(stages))
     print(
@@ -22,9 +22,9 @@ def main() -> None:
         f"research_evidence={len(result.research_evidence)}, "
         f"modifications={len(result.proposed_modifications)}"
     )
-    print("Trace messages:")
-    for message in result.messages:
-        print(f"- {message.content}")
+    print("Execution trace:")
+    for entry in result.execution_trace:
+        print(f"- {entry.node} received stage '{entry.received_stage}': {entry.note}")
 
 
 if __name__ == "__main__":

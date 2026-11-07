@@ -10,6 +10,7 @@ from neural_network_doctor.utils.metrics import (
     MetricHistory,
     StandardMetrics,
     normalize_keras_evaluation,
+    normalize_keras_history,
 )
 
 
@@ -35,7 +36,7 @@ def test_missing_individual_validation_metrics_remain_none() -> None:
     assert accuracy_only.training_loss is None
     assert loss_only.validation_accuracy is None
     assert loss_only.training_accuracy is None
-    with pytest.raises(ValidationError, match="at least one validation metric"):
+    with pytest.raises(ValidationError, match="at least one measured metric"):
         StandardMetrics()
 
 
@@ -90,22 +91,127 @@ def test_keras_loss_only_and_accuracy_only_do_not_fabricate_missing_values() -> 
 
 
 def test_empty_keras_results_are_rejected_clearly() -> None:
-    with pytest.raises(ValueError, match="No supported validation metrics"):
+    with pytest.raises(ValueError, match="No evaluation metrics"):
         normalize_keras_evaluation({})
 
 
-@pytest.mark.parametrize(
-    "raw",
-    [
-        {"f1": 0.8},
-        {"loss": 0.3, "custom_accuracy": 0.9},
-        {"validation_accuracy": 0.8},
-        {"Accuracy": 0.8},
-    ],
-)
-def test_unknown_custom_or_non_keras_names_are_rejected(raw: dict[str, float]) -> None:
-    with pytest.raises(ValueError, match="Unsupported Keras metric"):
-        normalize_keras_evaluation(raw)
+def test_additional_only_evaluation_is_preserved_without_standard_objective() -> None:
+    metrics = normalize_keras_evaluation({"f1": 0.8})
+    assert metrics.additional_metrics == {"f1": 0.8}
+    assert metrics.validation_accuracy is None
+    assert metrics.validation_loss is None
+
+
+def test_additional_evaluation_metrics_are_preserved_without_becoming_objectives() -> None:
+    metrics = normalize_keras_evaluation({"loss": 1.2, "binary_accuracy": 0.8, "auc": 0.92, "custom": 3.7})
+    assert metrics.validation_accuracy == 0.8
+    assert metrics.validation_loss == 1.2
+    assert metrics.additional_metrics == {"auc": 0.92, "custom": 3.7}
+    with pytest.raises(ValidationError, match="metric_name"):
+        OptimizationObjective(metric_name="auc", direction="maximize")
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, True, "0.8"])
+def test_additional_metrics_require_finite_numbers(value: object) -> None:
+    with pytest.raises(ValidationError, match="additional_metrics"):
+        normalize_keras_evaluation({"loss": 0.3, "auc": value})
+
+
+def test_additional_metric_names_cannot_shadow_standard_metrics() -> None:
+    with pytest.raises(ValidationError, match="reserved"):
+        normalize_keras_evaluation({"loss": 0.3, "validation_accuracy": 0.8})
+
+
+def test_additional_names_with_whitespace_are_rejected_without_renaming() -> None:
+    with pytest.raises(ValueError, match="whitespace"):
+        normalize_keras_evaluation({"loss": 0.3, " auc ": 0.8})
+    with pytest.raises(ValueError, match="whitespace"):
+        normalize_keras_history({"loss": [0.3], " auc ": [0.8]})
+
+
+def test_standard_keras_history_and_history_object() -> None:
+    class History:
+        history = {"loss": [1.4, 0.9], "accuracy": [0.4, 0.7],
+                   "val_loss": [1.6, 1.1], "val_accuracy": [0.3, 0.6]}
+
+    expected = MetricHistory(training_loss=[1.4, 0.9], training_accuracy=[0.4, 0.7],
+                             validation_loss=[1.6, 1.1], validation_accuracy=[0.3, 0.6])
+    assert normalize_keras_history(History()) == expected
+    assert normalize_keras_history(History.history) == expected
+
+
+@pytest.mark.parametrize("alias", ["binary_accuracy", "categorical_accuracy", "sparse_categorical_accuracy"])
+def test_keras_history_accuracy_aliases(alias: str) -> None:
+    result = normalize_keras_history({alias: [0.3], f"val_{alias}": [0.4]})
+    assert result.training_accuracy == [0.3]
+    assert result.validation_accuracy == [0.4]
+    assert result.training_loss is None
+
+
+def test_keras_history_missing_fields_stay_none() -> None:
+    result = normalize_keras_history({"val_loss": [2.1]})
+    assert result.validation_loss == [2.1]
+    assert result.training_loss is None
+    assert result.training_accuracy is None
+
+
+def test_keras_history_preserves_extra_named_series_without_interpreting_them() -> None:
+    history = normalize_keras_history({"loss": [1.0, 0.6], "auc": [0.4, 0.8],
+                                      "val_auc": [0.5, 0.7], "custom_score": [-1.0, 2.5]})
+    assert history.training_loss == [1.0, 0.6]
+    assert history.additional_metrics == {
+        "auc": [0.4, 0.8], "val_auc": [0.5, 0.7], "custom_score": [-1.0, 2.5]
+    }
+    assert history.validation_accuracy is None
+    assert MetricHistory.model_validate_json(history.model_dump_json()) == history
+
+
+def test_keras_history_with_only_extra_series_does_not_fabricate_standard_metrics() -> None:
+    history = normalize_keras_history({"auc": [0.4, 0.7]})
+    assert history.additional_metrics == {"auc": [0.4, 0.7]}
+    assert history.training_loss is None
+    assert history.validation_loss is None
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, True, "0.7"])
+def test_keras_history_rejects_invalid_additional_values(bad: object) -> None:
+    with pytest.raises(ValidationError, match="additional_metrics"):
+        normalize_keras_history({"loss": [0.5], "auc": [bad]})
+
+
+def test_keras_history_additional_series_must_match_epoch_count() -> None:
+    with pytest.raises(ValidationError, match="consistent epoch counts"):
+        normalize_keras_history({"loss": [0.8, 0.6], "auc": [0.7]})
+
+
+@pytest.mark.parametrize("raw", [
+    {"accuracy": [-0.1]}, {"val_accuracy": [1.1]},
+    {"loss": [math.nan]}, {"loss": [math.inf]},
+    {"accuracy": [True]}, {"val_loss": ["0.2"]},
+])
+def test_keras_history_rejects_invalid_numbers(raw: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        normalize_keras_history(raw)
+
+
+@pytest.mark.parametrize("raw", [
+    {"accuracy": [0.5], "binary_accuracy": [0.5]},
+    {"val_accuracy": [0.5], "val_categorical_accuracy": [0.5]},
+])
+def test_keras_history_rejects_ambiguous_aliases(raw: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="Ambiguous"):
+        normalize_keras_history(raw)
+
+
+def test_keras_history_rejects_inconsistent_epochs() -> None:
+    with pytest.raises(ValidationError, match="consistent epoch counts"):
+        normalize_keras_history({"loss": [1.0, 0.5], "val_loss": [1.1]})
+
+
+@pytest.mark.parametrize("raw", [{}, {"loss": []}, {"loss": 0.4}, {"loss": "0.4"}, {"auc": []}])
+def test_keras_history_rejects_empty_or_malformed_series(raw: dict[str, object]) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        normalize_keras_history(raw)
 
 
 @pytest.mark.parametrize("other_accuracy", [0.8, 0.7])

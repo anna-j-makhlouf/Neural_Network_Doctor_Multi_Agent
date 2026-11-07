@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import SystemMessage
-
-from neural_network_doctor.graph.state import DoctorState
+from neural_network_doctor.graph.state import DoctorState, ExecutionTrace
 
 
 def _placeholder_update(
     state: DoctorState, *, stage: str, trace_name: str, note: str
 ) -> dict[str, object]:
     """Validate the proposed state, then return only the changed graph fields."""
-    message = SystemMessage(
-        content=(
-            f"[Task 2B placeholder] {trace_name} received stage "
-            f"'{state.stage}': {note}"
-        ),
-        id=f"doctor-demo:{trace_name}",
-    )
-    state.with_updates(stage=stage, messages=[*state.messages, message])
-    return {"stage": stage, "messages": [message]}
+    entry = ExecutionTrace(node=trace_name, received_stage=state.stage, note=note)
+    # Inspection starts a fresh run. A retry of the latest node keeps one
+    # logical stage record; all updates replace the complete trace list.
+    if trace_name == "inspection":
+        trace = [entry]
+    elif state.execution_trace and state.execution_trace[-1].node == trace_name:
+        trace = state.execution_trace
+    else:
+        trace = [*state.execution_trace, entry]
+    state.with_updates(stage=stage, execution_trace=trace)
+    return {"stage": stage, "execution_trace": trace}
 
 
 def inspection_node(state: DoctorState) -> dict[str, object]:
