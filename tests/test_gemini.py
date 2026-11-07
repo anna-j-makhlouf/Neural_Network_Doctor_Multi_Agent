@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from google.genai._api_client import retry_args
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_google_genai.chat_models import (
     GoogleAPIError,
@@ -17,6 +18,7 @@ from langchain_google_genai.chat_models import (
     GooglePermissionDeniedError,
     GoogleRateLimitError,
 )
+from tenacity import Retrying, wait_none
 
 from neural_network_doctor.graph.gemini_workflow import (
     build_gemini_demo_graph,
@@ -57,8 +59,8 @@ def test_missing_or_placeholder_key_raises_safe_error(
         ("GEMINI_TEMPERATURE", "2.1"),
         ("GEMINI_TIMEOUT_SECONDS", "0"),
         ("GEMINI_TIMEOUT_SECONDS", "infinite"),
-        ("GEMINI_MAX_RETRIES", "0"),
-        ("GEMINI_MAX_RETRIES", "4"),
+        ("GEMINI_MAX_RETRIES", "-1"),
+        ("GEMINI_MAX_RETRIES", "3"),
         ("GEMINI_MAX_RETRIES", "two"),
     ],
 )
@@ -85,7 +87,7 @@ def test_project_env_file_and_process_precedence(
     assert settings.api_key.get_secret_value() == "test-file-key"
     assert settings.temperature == 0.4
     assert settings.timeout_seconds == 12
-    assert settings.max_attempts == 1
+    assert settings.retry_count == 1
     assert "test-file-key" not in repr(settings)
 
     monkeypatch.setenv("GOOGLE_API_KEY", "test-process-key")
@@ -107,10 +109,47 @@ def test_client_factory_passes_validated_options_without_invoking_model(
     assert kwargs["model"] == "gemini-3.5-flash-lite"
     assert kwargs["temperature"] == 0.2
     assert kwargs["request_timeout"] == 30
-    assert kwargs["retries"] == 2
+    assert kwargs["max_retries"] == 2
+    assert "retries" not in kwargs
     assert kwargs["vertexai"] is False
     assert kwargs["api_key"].get_secret_value() == "test-only-key"
     fake_class.return_value.invoke.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("retry_count", "sdk_attempts"),
+    [("0", 1), ("1", 2), ("2", 3)],
+)
+def test_retry_setting_reaches_sdk_as_total_attempts_without_api_call(
+    isolated_settings: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    retry_count: str,
+    sdk_attempts: int,
+) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "offline-test-key")
+    monkeypatch.setenv("GEMINI_MAX_RETRIES", retry_count)
+    settings = gemini.load_gemini_config(isolated_settings)
+    client = gemini.create_gemini_client(settings)
+
+    # Build the request configuration without invoking the model. The
+    # installed integration forwards this option to Google SDK retry options.
+    request = client._prepare_request([HumanMessage(content="offline test")])
+    assert settings.retry_count == int(retry_count)
+    assert client.max_retries == sdk_attempts
+    assert request["config"].http_options.retry_options.attempts == sdk_attempts
+
+    retry_kwargs = retry_args(request["config"].http_options.retry_options)
+    retry_kwargs["wait"] = wait_none()
+    attempts = 0
+
+    def transient_failure() -> None:
+        nonlocal attempts
+        attempts += 1
+        raise httpx.ConnectError("offline simulated failure")
+
+    with pytest.raises(httpx.ConnectError, match="offline simulated failure"):
+        Retrying(**retry_kwargs)(transient_failure)
+    assert attempts == sdk_attempts
 
 
 def test_client_constructor_failure_has_no_secret_in_error(

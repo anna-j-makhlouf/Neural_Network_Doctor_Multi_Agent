@@ -30,7 +30,7 @@ class GeminiConfig(BaseModel):
     model: str = Field(pattern=r"^gemini-[a-z0-9][a-z0-9.-]*$")
     temperature: float = Field(ge=0, le=2)
     timeout_seconds: float = Field(ge=1, le=120)
-    max_attempts: int = Field(ge=1, le=3)
+    retry_count: int = Field(ge=0, le=2)
 
 
 def _float_setting(name: str, default: str, *, minimum: float, maximum: float) -> float:
@@ -62,19 +62,19 @@ def load_gemini_config(env_path: Path | None = None) -> GeminiConfig:
     timeout_seconds = _float_setting(
         "GEMINI_TIMEOUT_SECONDS", "30", minimum=1, maximum=120
     )
-    raw_attempts = os.getenv("GEMINI_MAX_RETRIES", "2")
+    raw_retries = os.getenv("GEMINI_MAX_RETRIES", "1")
     try:
-        max_attempts = int(raw_attempts)
+        retry_count = int(raw_retries)
     except (TypeError, ValueError):
-        raise GeminiConfigurationError("GEMINI_MAX_RETRIES must be an integer from 1 to 3") from None
-    if str(max_attempts) != raw_attempts or not 1 <= max_attempts <= 3:
-        raise GeminiConfigurationError("GEMINI_MAX_RETRIES must be an integer from 1 to 3")
+        raise GeminiConfigurationError("GEMINI_MAX_RETRIES must be an integer from 0 to 2") from None
+    if str(retry_count) != raw_retries or not 0 <= retry_count <= 2:
+        raise GeminiConfigurationError("GEMINI_MAX_RETRIES must be an integer from 0 to 2")
     return GeminiConfig(
         api_key=SecretStr(api_key),
         model=model,
         temperature=temperature,
         timeout_seconds=timeout_seconds,
-        max_attempts=max_attempts,
+        retry_count=retry_count,
     )
 
 
@@ -87,7 +87,9 @@ def create_gemini_client(config: GeminiConfig | None = None) -> ChatGoogleGenera
             api_key=settings.api_key,
             temperature=settings.temperature,
             request_timeout=settings.timeout_seconds,
-            retries=settings.max_attempts,
+            # The installed integration passes max_retries to SDK 'attempts'.
+            # One initial request plus the configured number of retries.
+            max_retries=settings.retry_count + 1,
             vertexai=False,
         )
     except Exception:

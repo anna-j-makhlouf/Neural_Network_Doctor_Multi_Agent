@@ -65,6 +65,8 @@ Verify:
 - Configuration rejects missing keys and invalid model, temperature, timeout,
   and retry values without leaking credentials.
 - The client factory passes validated options to a mocked LangChain client.
+- Retry configuration reaches the installed Google SDK as one initial attempt
+  plus the configured extra retries, without making an API request.
 - A graph node invokes a mocked client with a real `HumanMessage`, accepts only
   a nonempty `AIMessage`, and preserves prior state and messages.
 - Authentication, permission, rate limit, timeout, service, and malformed

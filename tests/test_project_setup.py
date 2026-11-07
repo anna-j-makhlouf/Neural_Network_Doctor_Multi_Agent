@@ -94,7 +94,7 @@ def test_env_example_contains_placeholder_only(project_root: Path) -> None:
         "GEMINI_MODEL=gemini-3.5-flash-lite",
         "GEMINI_TEMPERATURE=0.2",
         "GEMINI_TIMEOUT_SECONDS=30",
-        "GEMINI_MAX_RETRIES=2",
+        "GEMINI_MAX_RETRIES=1",
     ]
 
 

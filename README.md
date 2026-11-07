@@ -222,9 +222,15 @@ explains key setup and access. The defaults are:
 | --- | --- | --- |
 | `GOOGLE_API_KEY` | Required for live calls | API authentication |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Stable text-capable model identifier |
-| `GEMINI_TEMPERATURE` | `0.2` | Sampling temperature, 0–2 |
+| `GEMINI_TEMPERATURE` | `0.2` | Sampling temperature, 0–2 when the selected model supports it |
 | `GEMINI_TIMEOUT_SECONDS` | `30` | Request timeout, 1–120 seconds |
-| `GEMINI_MAX_RETRIES` | `2` | Maximum total attempts, 1–3; `1` disables retries |
+| `GEMINI_MAX_RETRIES` | `1` | Extra retries after the first request, 0–2; `0` disables retries |
+
+The installed `langchain-google-genai` client passes its `max_retries` value to
+the Google SDK as the **total number of attempts**. The factory adds one to
+`GEMINI_MAX_RETRIES`: the default `1` permits two attempts, and `0` permits one.
+The installed integration warns that the default `gemini-3.5-flash-lite` model
+ignores temperature because it uses fixed sampling defaults.
 
 The [Google model list](https://ai.google.dev/gemini-api/docs/models) documents
 current identifiers. The default model has a [free tier](https://ai.google.dev/gemini-api/docs/pricing)
