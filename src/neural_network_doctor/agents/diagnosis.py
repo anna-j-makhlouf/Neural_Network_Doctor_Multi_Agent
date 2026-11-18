@@ -22,7 +22,9 @@ Analyze classification-model evidence only from the supplied JSON. Measurements 
 latest_evaluation, baseline_evaluation, and training_history may come from different
 runs or checkpoints; never combine them into one comparison. Paired training and
 validation series at the same epoch are comparable. A paired latest evaluation is
-comparable only within that one record. Treat computed gaps and trends as observed
+comparable only within that one record. If multiple sources supply a metric, name
+the source when quoting it. History series align with series_epoch_numbers; omitted
+epochs are not shown. Treat computed gaps and trends as observed
 numbers, not proven causes. Consider possible overfitting, underfitting, instability,
 stagnation, and missing evidence, but do not force any category. Low accuracy alone
 does not establish overfitting or underfitting; chance level, class balance, and task
@@ -48,26 +50,44 @@ class DiagnosisValidationError(ValueError):
     """A structurally valid response made an obviously unsupported claim."""
 
 
+MAX_HISTORY_VALUES = 24
+MAX_SUMMARY_CHARS = 1500
+MAX_OBJECTIVE_DESCRIPTION_CHARS = 500
+
+
 def _finite_difference(left: float, right: float) -> float | None:
     difference = left - right
     return difference if math.isfinite(difference) else None
 
 
 def _series_evidence(history: Any) -> dict[str, object]:
-    series = {
+    full_series = {
         name: values
         for name in ("training_accuracy", "validation_accuracy", "training_loss", "validation_loss")
         if (values := getattr(history, name)) is not None
     }
-    epoch_count = len(next(iter(series.values())))
-    result: dict[str, object] = {"epoch_count": epoch_count, "series": series}
+    epoch_count = len(next(iter(full_series.values())))
+    if epoch_count > MAX_HISTORY_VALUES:
+        indices = [*range(4), *range(epoch_count - (MAX_HISTORY_VALUES - 4), epoch_count)]
+    else:
+        indices = list(range(epoch_count))
+    result: dict[str, object] = {
+        "epoch_count": epoch_count,
+        "series_epoch_numbers": [index + 1 for index in indices],
+        "series": {
+            name: [values[index] for index in indices]
+            for name, values in full_series.items()
+        },
+    }
+    if len(indices) < epoch_count:
+        result["series_excerpt_only"] = True
     observations: dict[str, object] = {}
-    for name, values in series.items():
+    for name, values in full_series.items():
         observations[f"{name}_initial"] = values[0]
         observations[f"{name}_final"] = values[-1]
     for metric in ("accuracy", "loss"):
-        train = series.get(f"training_{metric}")
-        validation = series.get(f"validation_{metric}")
+        train = full_series.get(f"training_{metric}")
+        validation = full_series.get(f"validation_{metric}")
         if train is not None and validation is not None:
             gap_name = (
                 "training_minus_validation_accuracy"
@@ -78,7 +98,7 @@ def _series_evidence(history: Any) -> dict[str, object]:
             ) if metric == "accuracy" else _finite_difference(validation[-1], train[-1])
             if gap is not None:
                 observations[f"final_{gap_name}"] = gap
-    if (loss := series.get("validation_loss")) is not None:
+    if (loss := full_series.get("validation_loss")) is not None:
         change = _finite_difference(loss[-1], loss[0])
         if change is not None:
             observations["validation_loss_change_first_to_last"] = change
@@ -89,12 +109,17 @@ def _series_evidence(history: Any) -> dict[str, object]:
         if len(loss) >= 3:
             # Last three epochs, including two consecutive increases; descriptive only.
             observations["validation_loss_rose_last_three_epochs"] = loss[-3] < loss[-2] < loss[-1]
-    if (accuracy := series.get("validation_accuracy")) is not None:
+    if (accuracy := full_series.get("validation_accuracy")) is not None:
         observations["best_validation_accuracy"] = {
             "value": max(accuracy), "epoch": accuracy.index(max(accuracy)) + 1
         }
     result["observations"] = observations
     return result
+
+
+def _bounded_summary(value: str, limit: int) -> tuple[str, bool]:
+    """Bound user-supplied prose in the prompt without implying it is complete."""
+    return (value[:limit], len(value) > limit)
 
 
 def build_diagnosis_evidence(state: DoctorState) -> dict[str, object]:
@@ -107,9 +132,18 @@ def build_diagnosis_evidence(state: DoctorState) -> dict[str, object]:
     evidence: dict[str, object] = {}
     for name in ("architecture_summary", "dataset_summary"):
         if (value := getattr(state, name)) is not None:
-            evidence[name] = value
+            evidence[name], truncated = _bounded_summary(value, MAX_SUMMARY_CHARS)
+            if truncated:
+                evidence[f"{name}_truncated"] = True
     if state.optimization_objective is not None:
-        evidence["optimization_objective"] = state.optimization_objective.model_dump(mode="json")
+        objective = state.optimization_objective.model_dump(mode="json")
+        if (description := objective.get("description")) is not None:
+            objective["description"], truncated = _bounded_summary(
+                description, MAX_OBJECTIVE_DESCRIPTION_CHARS
+            )
+            if truncated:
+                objective["description_truncated"] = True
+        evidence["optimization_objective"] = objective
     for field, label in (
         ("evaluation_metrics", "latest_evaluation"),
         ("baseline_metrics", "baseline_evaluation"),
