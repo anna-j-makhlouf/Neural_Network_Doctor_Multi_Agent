@@ -85,15 +85,19 @@ live connectivity check; report it as unverified until a real call succeeds.
 
 Test:
 - Paired accuracy and loss gaps, history endpoints, best validation epochs,
-  recent loss increases, missing metrics, and nonfinite input rejection.
+  recent loss increases, missing metrics, nonfinite input rejection, and
+  bounded long-history payloads.
 - Source separation among baseline, latest evaluation, and training history.
+- Source-specific metric and gap claims, architecture counts, precise numeric
+  rounding, and nonfinite claims in structured output.
 - Mocked possible overfitting and difficulty fitting a task, with conservative
   certainty and no fabricated metrics.
 - Native structured-output invocation, schema validation, duplicate collapse,
   serialization, unsupported numerical and architecture claims, and confirmed
   causal-claim rejection.
-- No-model-call insufficient-evidence behavior, safe provider errors, and
-  preservation of unrelated `DoctorState` fields.
+- No-model-call insufficient-evidence behavior, safe provider errors, retry
+  cleanup of diagnosis errors and stale warnings, and preservation of unrelated
+  `DoctorState` fields.
 - Existing placeholder graph, Task 3 Gemini demo tests, state, metrics,
   experiment safety, setup verifier, and graph demonstration regressions.
 

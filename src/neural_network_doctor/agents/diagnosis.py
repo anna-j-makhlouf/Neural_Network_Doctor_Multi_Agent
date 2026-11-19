@@ -23,7 +23,8 @@ latest_evaluation, baseline_evaluation, and training_history may come from diffe
 runs or checkpoints; never combine them into one comparison. Paired training and
 validation series at the same epoch are comparable. A paired latest evaluation is
 comparable only within that one record. If multiple sources supply a metric, name
-the source when quoting it. History series align with series_epoch_numbers; omitted
+the source when quoting it (for example, "latest validation accuracy" or
+"baseline validation accuracy"). History series align with series_epoch_numbers; omitted
 epochs are not shown. Treat computed gaps and trends as observed
 numbers, not proven causes. Consider possible overfitting, underfitting, instability,
 stagnation, and missing evidence, but do not force any category. Low accuracy alone
@@ -68,6 +69,8 @@ def _series_evidence(history: Any) -> dict[str, object]:
     }
     epoch_count = len(next(iter(full_series.values())))
     if epoch_count > MAX_HISTORY_VALUES:
+        # First four and last twenty preserve endpoints and recent dynamics.
+        # Best values and epochs below are computed from the complete history.
         indices = [*range(4), *range(epoch_count - (MAX_HISTORY_VALUES - 4), epoch_count)]
     else:
         indices = list(range(epoch_count))
@@ -184,7 +187,9 @@ def has_diagnostic_measurements(evidence: dict[str, object]) -> bool:
     )
 
 
-_NUMBERS = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?%?(?!\w|\.\d)")
+_NUMBER_PATTERN = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?%?"
+_NUMBERS = re.compile(rf"(?<![\w.]){_NUMBER_PATTERN}(?!\w|\.\d)")
+_NONFINITE_CLAIM = re.compile(r"\b(?:nan|inf|infinity)\b", re.IGNORECASE)
 _ARCHITECTURE_TERMS = {
     "convolutional": ("convolutional", "conv", "conv1d", "conv2d", "cnn"),
     "dense": ("dense", "fully connected"),
@@ -196,14 +201,78 @@ _ARCHITECTURE_TERMS = {
     "embedding": ("embedding",),
 }
 _CAUSAL = re.compile(
-    r"\b(?:caused by|due to|because of|results? from|too many neurons|too few neurons|"
-    r"learning rate|dropout|regularization|optimizer|overfitting|underfitting|"
+    r"\b(?:caused|causes?|due to|because of|results? from|too many neurons|too few neurons|"
+    r"(?:too high|too low|excessive|insufficient) learning rate|overfitting|underfitting|"
     r"unstable training|stagnant learning)\b", re.IGNORECASE
 )
 _METRIC_CLAIM = re.compile(
-    r"\b(training|validation)\s+(accuracy|loss)\s+(?:is|was|of|at|reached|=|:)\s*"
-    r"(-?\d+(?:\.\d+)?%?)", re.IGNORECASE
+    r"\b(?:(?P<source>latest(?: evaluation)?|baseline(?: evaluation)?|"
+    r"training history|history)\s+)?"
+    r"(?P<split>training|validation)\s+(?P<metric>accuracy|loss)"
+    r"(?:\s+(?:is|was|of|at|reached)\s+|\s*[=:]\s*|\s+)"
+    rf"(?P<value>{_NUMBER_PATTERN})(?!\w|\.\d)", re.IGNORECASE
 )
+_GAP_CLAIM = re.compile(
+    r"\b(?:(?P<source>latest(?: evaluation)?|baseline(?: evaluation)?|"
+    r"training history|history)\s+)?"
+    r"(?P<metric>accuracy|loss)\s+gap"
+    r"(?:\s+(?:is|was|of|at)\s+|\s*[=:]\s*|\s+)"
+    rf"(?P<value>{_NUMBER_PATTERN})(?!\w|\.\d)", re.IGNORECASE
+)
+_COUNT_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+_ARCHITECTURE_COUNT = re.compile(
+    r"\b(?P<count>\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+    r"\s+(?:(?:[a-z][a-z0-9-]*\s+){0,3})?"
+    r"(?P<unit>layers?|neurons?|units?|filters?|heads?)\b", re.IGNORECASE
+)
+
+
+def _count_value(raw: str) -> int:
+    return int(raw) if raw.isdigit() else _COUNT_WORDS[raw.lower()]
+
+
+def _numeric_value(raw: str) -> float:
+    return float(raw.rstrip("%")) / (100 if raw.endswith("%") else 1)
+
+
+def _claim_tolerance(raw: str) -> float:
+    """Allow at most half of the last displayed digit, capped at 0.0005."""
+    numeric = raw.rstrip("%")
+    mantissa, separator, exponent = numeric.lower().partition("e")
+    decimal_places = len(mantissa.partition(".")[2])
+    scale = 10 ** (int(exponent) if separator else 0)
+    if raw.endswith("%"):
+        scale /= 100
+    return min(0.0005, 0.5 * scale * 10 ** (-decimal_places))
+
+
+def _matches_claim(value: float, known: float, raw: str) -> bool:
+    return math.isclose(value, known, rel_tol=0, abs_tol=_claim_tolerance(raw))
+
+
+def _claim_source(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    lower = raw.lower()
+    if lower.startswith("latest"):
+        return "latest_evaluation"
+    if lower.startswith("baseline"):
+        return "baseline_evaluation"
+    return "training_history"
+
+
+def _matching_sources(
+    source: str | None, values: dict[str, dict[str, list[float]]], name: str
+) -> list[str]:
+    if source is not None:
+        return [source]
+    candidates = [key for key, metrics in values.items() if name in metrics]
+    if len(candidates) > 1:
+        raise DiagnosisValidationError(f"Diagnosis must identify the source of {name}.")
+    return candidates
 
 
 def _numbers_in(value: object) -> list[float]:
@@ -213,8 +282,9 @@ def _numbers_in(value: object) -> list[float]:
         return [float(value)]
     if isinstance(value, str):
         return [
-            float(token.rstrip("%")) / (100 if token.endswith("%") else 1)
+            number
             for token in _NUMBERS.findall(value)
+            if math.isfinite(number := _numeric_value(token))
         ]
     if isinstance(value, dict):
         return [number for item in value.values() for number in _numbers_in(item)]
@@ -230,34 +300,97 @@ def validate_diagnosis_report(
     validated = DiagnosisReport.model_validate(
         report.model_dump(mode="python") if isinstance(report, DiagnosisReport) else report
     )
-    allowed = _numbers_in(evidence)
     architecture = str(evidence.get("architecture_summary", "")).lower()
-    metric_values: dict[str, list[float]] = {}
+    architecture_counts: dict[str, set[int]] = {}
+    for match in _ARCHITECTURE_COUNT.finditer(architecture):
+        unit = match.group("unit").lower().removesuffix("s")
+        architecture_counts.setdefault(unit, set()).add(_count_value(match.group("count")))
+    allowed = [
+        *_numbers_in(evidence),
+        *(count for counts in architecture_counts.values() for count in counts),
+    ]
+    metric_values: dict[str, dict[str, list[float]]] = {}
     for source in ("latest_evaluation", "baseline_evaluation"):
         record = evidence.get(source)
         if isinstance(record, dict):
             for name, value in record["metrics"].items():
                 if name in ("training_accuracy", "validation_accuracy", "training_loss", "validation_loss"):
-                    metric_values.setdefault(name, []).append(float(value))
+                    metric_values.setdefault(source, {}).setdefault(name, []).append(float(value))
     history = evidence.get("training_history")
     if isinstance(history, dict):
         for name, values in history["series"].items():
-            metric_values.setdefault(name, []).extend(float(value) for value in values)
+            metric_values.setdefault("training_history", {}).setdefault(name, []).extend(
+                float(value) for value in values
+            )
+        observations = history["observations"]
+        for metric in ("validation_accuracy", "validation_loss"):
+            best = observations.get(f"best_{metric}")
+            if isinstance(best, dict):
+                metric_values["training_history"].setdefault(metric, []).append(
+                    float(best["value"])
+                )
+    gap_values: dict[str, dict[str, list[float]]] = {}
+    for source_name in ("latest_evaluation", "baseline_evaluation", "training_history"):
+        source_evidence = evidence.get(source_name)
+        if not isinstance(source_evidence, dict):
+            continue
+        observations = source_evidence["observations"]
+        for metric, observation_name in (
+            ("accuracy", "training_minus_validation_accuracy"),
+            ("loss", "validation_minus_training_loss"),
+        ):
+            key = (
+                f"final_{observation_name}"
+                if source_name == "training_history" else observation_name
+            )
+            if key in observations:
+                gap_values.setdefault(source_name, {})[metric] = [abs(observations[key])]
     for finding in validated.findings:
-        if finding.certainty == "confirmed" and _CAUSAL.search(finding.issue):
+        if finding.certainty == "confirmed" and _CAUSAL.search(
+            f"{finding.issue} {finding.evidence}"
+        ):
             raise DiagnosisValidationError("Confirmed causal or interpretive diagnosis lacks direct proof.")
     contents = [validated.summary]
     contents.extend(part for finding in validated.findings for part in (finding.issue, finding.evidence))
     for content in contents:
+        if _NONFINITE_CLAIM.search(content):
+            raise DiagnosisValidationError("Diagnosis contains an unmeasured nonfinite value.")
         for match in _METRIC_CLAIM.finditer(content):
-            name = f"{match.group(1).lower()}_{match.group(2).lower()}"
-            raw = match.group(3)
-            value = float(raw.rstrip("%")) / (100 if raw.endswith("%") else 1)
-            if not any(math.isclose(value, known, rel_tol=0, abs_tol=0.0005) for known in metric_values.get(name, [])):
+            name = f"{match.group('split').lower()}_{match.group('metric').lower()}"
+            candidates = _matching_sources(
+                _claim_source(match.group("source")), metric_values, name
+            )
+            raw = match.group("value")
+            value = _numeric_value(raw)
+            if not math.isfinite(value) or not any(
+                _matches_claim(value, known, raw)
+                for candidate in candidates
+                for known in metric_values.get(candidate, {}).get(name, [])
+            ):
                 raise DiagnosisValidationError(f"Diagnosis misstates or invents {name}.")
+        for match in _GAP_CLAIM.finditer(content):
+            metric = match.group("metric").lower()
+            candidates = _matching_sources(
+                _claim_source(match.group("source")), gap_values, metric
+            )
+            raw = match.group("value")
+            value = _numeric_value(raw)
+            if not math.isfinite(value) or not any(
+                _matches_claim(abs(value), known, raw)
+                for candidate in candidates
+                for known in gap_values.get(candidate, {}).get(metric, [])
+            ):
+                raise DiagnosisValidationError(f"Diagnosis misstates or invents {metric} gap.")
+        for match in _ARCHITECTURE_COUNT.finditer(content):
+            unit = match.group("unit").lower().removesuffix("s")
+            if _count_value(match.group("count")) not in architecture_counts.get(unit, set()):
+                raise DiagnosisValidationError("Diagnosis invents an architecture count.")
         for token in _NUMBERS.findall(content):
-            number = float(token.rstrip("%")) / (100 if token.endswith("%") else 1)
-            if not any(math.isclose(number, value, rel_tol=0, abs_tol=0.0005) for value in allowed):
+            number = _numeric_value(token)
+            if not math.isfinite(number) or not any(
+                _matches_claim(number, value, token)
+                for value in allowed
+            ):
                 raise DiagnosisValidationError("Diagnosis contains a numerical claim absent from the supplied evidence.")
         lower = content.lower()
         for term, synonyms in _ARCHITECTURE_TERMS.items():

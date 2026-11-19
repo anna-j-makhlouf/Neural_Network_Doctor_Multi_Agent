@@ -12,13 +12,14 @@ from pydantic import SecretStr, ValidationError
 import pytest
 
 from neural_network_doctor.agents.diagnosis import (
-    DiagnosisReport, DiagnosisValidationError, build_diagnosis_evidence,
+    MAX_HISTORY_VALUES, DiagnosisReport, DiagnosisValidationError, build_diagnosis_evidence,
     has_diagnostic_measurements, validate_diagnosis_report,
 )
 from neural_network_doctor.graph.diagnosis_workflow import (
-    INSUFFICIENT_EVIDENCE, build_diagnosis_graph, invoke_diagnosis_graph,
+    DIAGNOSIS_ERROR_PREFIX, INSUFFICIENT_EVIDENCE,
+    build_diagnosis_graph, invoke_diagnosis_graph,
 )
-from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState
+from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState, OptimizationObjective
 from neural_network_doctor.utils.gemini import GeminiConfig, GeminiConfigurationError, create_gemini_client
 from neural_network_doctor.utils.metrics import MetricHistory, StandardMetrics
 
@@ -110,6 +111,53 @@ def test_extreme_finite_losses_do_not_create_infinite_derived_observations() -> 
     json.dumps(evidence, allow_nan=False)
 
 
+def test_long_history_and_user_summaries_have_bounded_prompt_evidence() -> None:
+    count = 10000
+    state = DoctorState(
+        architecture_summary="Dense layers. " * 2000,
+        dataset_summary="Balanced synthetic classes. " * 2000,
+        optimization_objective=OptimizationObjective(
+            metric_name="validation_accuracy", direction="maximize",
+            description="Improve validation accuracy. " * 200,
+        ),
+        training_history=MetricHistory(validation_accuracy=[0.7] * count),
+    )
+    evidence = build_diagnosis_evidence(state)
+    history = evidence["training_history"]
+    assert history["epoch_count"] == count
+    assert history["series_excerpt_only"] is True
+    assert len(history["series"]["validation_accuracy"]) == MAX_HISTORY_VALUES
+    assert history["series_epoch_numbers"][:4] == [1, 2, 3, 4]
+    assert history["series_epoch_numbers"][-1] == count
+    assert history["observations"]["best_validation_accuracy"] == {"value": 0.7, "epoch": 1}
+    assert evidence["architecture_summary_truncated"] is True
+    assert evidence["dataset_summary_truncated"] is True
+    assert evidence["optimization_objective"]["description_truncated"] is True
+    assert len(json.dumps(evidence, allow_nan=False)) < 6000
+
+
+def test_best_history_metric_in_omitted_middle_remains_attributed() -> None:
+    accuracy = [0.5] * 100
+    accuracy[49] = 0.9
+    evidence = build_diagnosis_evidence(
+        DoctorState(training_history=MetricHistory(validation_accuracy=accuracy))
+    )
+    history = evidence["training_history"]
+    assert 50 not in history["series_epoch_numbers"]
+    assert history["observations"]["best_validation_accuracy"] == {
+        "value": 0.9, "epoch": 50,
+    }
+    report = validate_diagnosis_report({
+        "findings": [{
+            "issue": "Observed best validation accuracy",
+            "evidence": "History validation accuracy reached 0.9 at epoch 50.",
+            "certainty": "confirmed",
+        }],
+        "summary": "The best value occurred in the omitted middle epochs.",
+    }, evidence)
+    assert report.findings[0].certainty == "confirmed"
+
+
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_nonfinite_input_is_rejected_by_existing_state_schema(value: float) -> None:
     with pytest.raises(ValidationError):
@@ -167,12 +215,126 @@ def test_confirmed_root_cause_is_rejected_but_observed_fact_is_allowed() -> None
     assert report.findings[0].certainty == "confirmed"
 
 
+def test_confirmed_supplied_architecture_fact_is_allowed() -> None:
+    evidence = build_diagnosis_evidence(DoctorState(
+        architecture_summary="The model includes dropout.",
+        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
+    ))
+    report = validate_diagnosis_report({
+        "findings": [{
+            "issue": "Dropout is present",
+            "evidence": "The supplied architecture summary includes dropout.",
+            "certainty": "confirmed",
+        }],
+        "summary": "The architecture statement is directly supplied.",
+    }, evidence)
+    assert report.findings[0].certainty == "confirmed"
+
+
 def test_metric_label_mismatch_is_rejected_even_if_number_exists_elsewhere() -> None:
     with pytest.raises(DiagnosisValidationError, match="training_accuracy"):
         validate_diagnosis_report({
             "findings": [{"issue": "Possible gap", "evidence": "Training accuracy is 0.71.", "certainty": "suspected"}],
             "summary": "Review the metrics.",
         }, build_diagnosis_evidence(_paired_state()))
+
+
+def test_metric_claims_require_correct_source_when_baseline_and_latest_differ() -> None:
+    state = DoctorState(
+        baseline_metrics=StandardMetrics(validation_accuracy=0.6),
+        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
+    )
+    evidence = build_diagnosis_evidence(state)
+    for claim in ("Latest validation accuracy is 0.6.", "Validation accuracy is 0.6."):
+        with pytest.raises(DiagnosisValidationError):
+            validate_diagnosis_report({
+                "findings": [{"issue": "Observed accuracy", "evidence": claim}],
+                "summary": "Review source-specific results.",
+            }, evidence)
+    report = validate_diagnosis_report({
+        "findings": [{
+            "issue": "Validation accuracy changed between supplied evaluations",
+            "evidence": "Baseline validation accuracy is 0.6; latest validation accuracy is 0.7.",
+        }],
+        "summary": "The two evaluations may reflect different checkpoints.",
+    }, evidence)
+    assert len(report.findings) == 1
+
+
+def test_gap_claim_cannot_borrow_number_from_another_evaluation() -> None:
+    state = DoctorState(
+        baseline_metrics=StandardMetrics(
+            training_accuracy=0.9, validation_accuracy=0.8,
+        ),
+        evaluation_metrics=StandardMetrics(
+            training_accuracy=0.9, validation_accuracy=0.6,
+        ),
+    )
+    evidence = build_diagnosis_evidence(state)
+    with pytest.raises(DiagnosisValidationError, match="accuracy gap"):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Possible gap", "evidence": "Latest accuracy gap is 0.1."}],
+            "summary": "Review the gap.",
+        }, evidence)
+
+
+def test_architecture_count_cannot_borrow_epoch_count() -> None:
+    state = _paired_state().with_updates(
+        training_history=MetricHistory(validation_accuracy=[0.5, 0.6, 0.7])
+    )
+    evidence = build_diagnosis_evidence(state)
+    with pytest.raises(DiagnosisValidationError, match="architecture count"):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Possible model complexity", "evidence": "The model has 3 dense layers."}],
+            "summary": "Review architecture.",
+        }, evidence)
+    report = validate_diagnosis_report({
+        "findings": [{"issue": "Observed architecture", "evidence": "The model has 2 dense layers."}],
+        "summary": "Architecture was supplied.",
+    }, evidence)
+    assert len(report.findings) == 1
+
+
+def test_architecture_count_requires_matching_component_type() -> None:
+    evidence = build_diagnosis_evidence(DoctorState(
+        architecture_summary="Convolutional layer with 3 filters.",
+        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
+    ))
+    with pytest.raises(DiagnosisValidationError, match="architecture count"):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Architecture observation", "evidence": "The model has 3 layers."}],
+            "summary": "Review architecture.",
+        }, evidence)
+
+
+def test_confirmed_causal_claim_in_evidence_and_nonfinite_output_are_rejected() -> None:
+    evidence = build_diagnosis_evidence(_paired_state())
+    with pytest.raises(DiagnosisValidationError, match="causal"):
+        validate_diagnosis_report({
+            "findings": [{
+                "issue": "Validation gap",
+                "evidence": "Class imbalance caused the gap.",
+                "certainty": "confirmed",
+            }],
+            "summary": "A possible issue was found.",
+        }, evidence)
+    for claim in ("Validation loss is NaN.", "Validation loss is 1e309."):
+        with pytest.raises(DiagnosisValidationError):
+            validate_diagnosis_report({
+                "findings": [{"issue": "Invalid loss", "evidence": claim}],
+                "summary": "Review loss.",
+            }, evidence)
+
+
+def test_claim_rounding_tolerance_respects_displayed_precision() -> None:
+    evidence = build_diagnosis_evidence(
+        DoctorState(evaluation_metrics=StandardMetrics(validation_loss=0.0))
+    )
+    with pytest.raises(DiagnosisValidationError):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Reported loss", "evidence": "Validation loss is 0.0004."}],
+            "summary": "Review validation loss.",
+        }, evidence)
 
 
 def test_graph_invokes_native_structured_model_and_replaces_duplicate_findings() -> None:
@@ -252,6 +414,38 @@ def test_no_measurements_returns_explicit_insufficient_outcome_without_client() 
     assert first.diagnosis_summary == INSUFFICIENT_EVIDENCE
     assert second.warnings == [INSUFFICIENT_EVIDENCE]
     assert not second.errors
+
+
+def test_retry_clears_its_error_and_preserves_unrelated_errors() -> None:
+    state = _paired_state().with_updates(errors=["Unrelated inspection error"])
+    failure = invoke_diagnosis_graph(
+        state, client_factory=lambda: _client(error=TimeoutError("private details"))
+    )
+    assert failure.errors[0] == "Unrelated inspection error"
+    assert failure.errors[-1].startswith(DIAGNOSIS_ERROR_PREFIX)
+    assert "private details" not in failure.errors[-1]
+    repeated_failure = invoke_diagnosis_graph(
+        failure, client_factory=lambda: _client(error=TimeoutError("private details"))
+    )
+    assert repeated_failure.errors == failure.errors
+    response = {"findings": [], "summary": "No supported issue can be concluded."}
+    success = invoke_diagnosis_graph(repeated_failure, client_factory=lambda: _client(response))
+    again = invoke_diagnosis_graph(success, client_factory=lambda: _client(response))
+    assert success.errors == again.errors == ["Unrelated inspection error"]
+    assert success.diagnosis_summary == again.diagnosis_summary
+    assert success.diagnosis_findings == again.diagnosis_findings == []
+
+
+def test_failure_after_insufficient_evidence_removes_stale_warning() -> None:
+    insufficient = invoke_diagnosis_graph(DoctorState(), client_factory=MagicMock())
+    with_data = insufficient.with_updates(
+        evaluation_metrics=StandardMetrics(validation_accuracy=0.7)
+    )
+    failure = invoke_diagnosis_graph(
+        with_data, client_factory=lambda: _client(error=TimeoutError())
+    )
+    assert failure.warnings == []
+    assert failure.diagnosis_summary is None
 
 
 def test_missing_credentials_from_client_factory_are_reported_safely() -> None:

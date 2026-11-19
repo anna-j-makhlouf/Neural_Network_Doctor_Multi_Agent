@@ -87,6 +87,11 @@ change, best validation metric with a one-based epoch, and whether validation
 loss rose across the last three epochs. These are descriptions, not automatic
 diagnoses or universal thresholds. Baseline, latest evaluation, and history
 remain separate because they may represent different runs or checkpoints.
+For long histories, Gemini sees the first four and last twenty epochs, with
+their original epoch numbers. Best values and other summary observations are
+still calculated from the complete history. Architecture and dataset summaries
+are limited to 1,500 characters each, and objective descriptions to 500
+characters. The payload marks truncated text and omitted history epochs.
 Unconfigured additional metrics are omitted because their diagnostic meaning
 is unknown.
 
@@ -95,11 +100,12 @@ uses the existing Gemini client factory and native JSON-schema structured
 output with a 512-token response budget. The response is validated as a
 `DiagnosisReport`, using the existing
 `DiagnosisFinding` schema. It rejects malformed findings, unsupported numeric
-claims (allowing 0.0005 for displayed rounding), metric/value mismatches in
-direct statements, unprovided architecture
-terms, and confirmed causal interpretations where detectable. Rejected output
+claims (with at most 0.0005 tolerance, reduced for more precise claims),
+metric/value and source mismatches in direct statements, unprovided architecture
+terms or counts, and confirmed causal interpretations where detectable. Rejected output
 becomes a safe error and clears stale findings. A successful retry replaces the
-finding list and removes duplicates. `DoctorState.diagnosis_summary` stores the
+finding list, removes duplicates, and clears prior diagnosis errors while
+preserving errors from other stages. `DoctorState.diagnosis_summary` stores the
 short report summary. With no measured metrics or history, the graph records an
 explicit insufficient-evidence summary and makes no API call.
 
@@ -116,7 +122,9 @@ metric being below another. A gap alone does not prove a cause. The validator
 is a narrow check for obvious unsupported claims, not a general fact checker;
 it cannot verify all natural-language statements or that paired input metrics
 truly came from comparable runs. The caller must provide trustworthy metric
-provenance. There are no model inspection, dataset loading, training, or
+provenance. Truncated prose and omitted middle epochs may hide useful context;
+the result should acknowledge that limitation. There are no model inspection,
+dataset loading, training, or
 improvement tools in Task 4.
 
 Routine tests use mocked Gemini responses. To request a **live** diagnosis of

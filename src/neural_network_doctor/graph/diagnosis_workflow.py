@@ -33,6 +33,15 @@ from neural_network_doctor.utils.gemini import GeminiConfigurationError, create_
 
 
 INSUFFICIENT_EVIDENCE = "Insufficient evidence: supply measured evaluation metrics or training history."
+DIAGNOSIS_ERROR_PREFIX = "Diagnosis: "
+
+
+def _other_errors(state: DoctorState) -> list[str]:
+    return [error for error in state.errors if not error.startswith(DIAGNOSIS_ERROR_PREFIX)]
+
+
+def _other_warnings(state: DoctorState) -> list[str]:
+    return [warning for warning in state.warnings if warning != INSUFFICIENT_EVIDENCE]
 
 
 def _validated_update(state: DoctorState, **changes: object) -> dict[str, object]:
@@ -41,8 +50,13 @@ def _validated_update(state: DoctorState, **changes: object) -> dict[str, object
 
 
 def _failure(state: DoctorState, message: str) -> dict[str, object]:
-    errors = state.errors if state.errors and state.errors[-1] == message else [*state.errors, message]
-    return _validated_update(state, errors=errors, diagnosis_findings=[], diagnosis_summary=None)
+    return _validated_update(
+        state,
+        errors=[*_other_errors(state), f"{DIAGNOSIS_ERROR_PREFIX}{message}"],
+        warnings=_other_warnings(state),
+        diagnosis_findings=[],
+        diagnosis_summary=None,
+    )
 
 
 def build_diagnosis_graph(
@@ -53,13 +67,13 @@ def build_diagnosis_graph(
     def diagnosis_node(state: DoctorState) -> dict[str, object]:
         evidence = build_diagnosis_evidence(state)
         if not has_diagnostic_measurements(evidence):
-            warnings = [warning for warning in state.warnings if warning != INSUFFICIENT_EVIDENCE]
             return _validated_update(
                 state,
                 stage="diagnosis",
                 diagnosis_findings=[],
                 diagnosis_summary=INSUFFICIENT_EVIDENCE,
-                warnings=[*warnings, INSUFFICIENT_EVIDENCE],
+                warnings=[*_other_warnings(state), INSUFFICIENT_EVIDENCE],
+                errors=_other_errors(state),
             )
         try:
             structured_client = client_factory().with_structured_output(
@@ -93,13 +107,13 @@ def build_diagnosis_graph(
         # Full-list replacement makes a retry idempotent. Duplicate model entries
         # are collapsed while preserving first occurrence and stable order.
         findings = list(dict.fromkeys(report.findings))
-        warnings = [warning for warning in state.warnings if warning != INSUFFICIENT_EVIDENCE]
         return _validated_update(
             state,
             stage="diagnosis",
             diagnosis_findings=findings,
             diagnosis_summary=report.summary,
-            warnings=warnings,
+            warnings=_other_warnings(state),
+            errors=_other_errors(state),
         )
 
     builder = StateGraph(DoctorState)
