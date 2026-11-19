@@ -69,13 +69,14 @@ class ResearchEvidence(_StateRecord):
 
 
 class ModificationProposal(_StateRecord):
-    """A supported change; parameter-specific rules belong to Task 6."""
+    """A supported experimental change; Task 6 validates kind-specific parameters."""
 
     kind: Literal["learning_rate", "dropout", "l2", "layer_width", "early_stopping"]
     parameters: dict[NonEmptyStr, StrictBool | StrictInt | FiniteFloat | StrictStr] = Field(
         default_factory=dict
     )
     rationale: NonEmptyStr
+    research_evidence_index: NonNegativeInt | None = None
 
 
 class ExperimentProtocol(_StateRecord):
@@ -139,6 +140,7 @@ class DoctorState(_StateRecord):
     research_evidence: list[ResearchEvidence] = Field(default_factory=list)
     research_summary: NonEmptyStr | None = None
     proposed_modifications: list[ModificationProposal] = Field(default_factory=list)
+    modification_summary: NonEmptyStr | None = None
     evaluation_findings: list[NonEmptyStr] = Field(default_factory=list)
     evaluation_decision: Literal["continue", "stop"] | None = None
 

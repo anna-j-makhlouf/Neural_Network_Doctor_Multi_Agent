@@ -140,13 +140,22 @@ for a deliberate live call; mocked tests do not establish scientific validity.
 ### Task 6: Modification Agent
 
 Test:
-- Valid learning rate modification.
-- Valid dropout proposal.
-- Unsupported modification.
-- Invalid parameter values.
+- All five exact parameter contracts, type and range boundaries, nonfinite
+  values, unknown keys, unsupported kinds, and code or file instructions.
+- Research index validation, cited recommendation kind and current diagnosis
+  matching, duplicate collapse, empty valid reports, and layer-index evidence.
+- Bounded prompt fields without truncation; untrusted text remains data.
+- Isolated graph state replacement, retries, missing-input warnings, provider
+  failures, credential-safe errors, and preservation of experiment state.
+- Mocked demo output, installed Gemini JSON-schema preparation without an API
+  call, and all Task 1–5 regressions.
 
 Expected result:
-Safe, validated modification proposals.
+Safe, validated experimental proposals without changing a model. Run
+`.venv/bin/python -m pytest tests/ -v`, `.venv/bin/python scripts/demo_graph.py`,
+and `.venv/bin/python scripts/verify_setup.py`. Run
+`.venv/bin/python scripts/demo_modification.py` only for a deliberate live
+Gemini call; offline tests do not establish model compatibility or improvement.
 
 ### Task 7: Evaluation Agent
 

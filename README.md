@@ -68,12 +68,12 @@ Compares experiment results and determines whether to continue.
 ## Project Status
 
 Task 1, Tasks 2A–2D, the Task 3 Gemini integration, and the isolated Task 4
-Diagnosis Agent and Task 5 Research Agent are implemented. The
+Diagnosis, Task 5 Research, and Task 6 Modification Agents are implemented. The
 repository provides a validated Pydantic state, deterministic LangGraph
 demonstration, Keras metric normalizers, experiment safety interfaces, and a
 separate Gemini demonstration graph.
 
-Real neural-network inspection, the remaining LLM agents, RAG, model modification, training,
+Real neural-network inspection, the Evaluation Agent, RAG, model modification, training,
 evaluation, conditional routing, and memory remain planned.
 
 ## Diagnosis Agent (Task 4)
@@ -201,6 +201,64 @@ is scientifically sound or relevant; the caller must vet source provenance,
 and later evaluation must measure any model-specific effect. The action
 wording check uses a restricted set of opening phrases; rephrase other valid
 conditional recommendations as an explicit experiment if they are rejected.
+
+## Modification Agent (Task 6)
+
+The isolated Modification Agent reads diagnosis findings and summary, research
+evidence and summary, the optional architecture summary, and the optimization
+objective from `DoctorState`. It sends bounded JSON to Gemini and requests a
+structured `ModificationReport` with at most three `GroundedModification`
+entries. Each entry has a supported kind, exact parameter set, rationale, and
+index into the supplied research-evidence list. The validator checks that the
+index exists, that a Task 5 `For <issue>:` prefix matches a current diagnosis
+when present, and that the cited recommendation itself names the proposed
+kind. It ignores the cited excerpt and rationale when checking the kind. A
+valid keyword and index do not prove scientific relevance.
+
+| Kind | Exact parameters | Prototype limits |
+|---|---|---|
+| `learning_rate` | `value` | finite float, `0 < value <= 0.1` |
+| `dropout` | `rate` | finite float, `0 < rate < 0.7` |
+| `l2` | `factor` | finite float, `0 < factor <= 0.1` |
+| `layer_width` | `target_layer_index`, `units` | nonnegative integer index; integer units `4..512` |
+| `early_stopping` | `monitor`, `patience`, `restore_best_weights` | `val_loss` or `val_accuracy`; integer patience `1..10`; boolean restore flag |
+
+Parameter validation rejects extra or missing keys, strings in numeric
+fields, nonfinite values, booleans as integers, unsupported kinds, and
+code, file instructions, unsupported architecture or optimizer operations,
+invented citations, numerical claims in prose, and guaranteed-improvement
+claims. Numerical settings belong in the structured parameters. A
+`layer_width` proposal also requires an architecture summary explicitly saying
+`Dense-only Sequential` and naming the target as `Layer index N: hidden Dense`.
+This conservative text convention prevents the agent from guessing an index;
+it is not a substitute for inspecting the actual model.
+
+The input limits are five diagnosis findings (300 characters per issue and
+1,200 per evidence text), 1,500 characters each for diagnosis and architecture
+summaries, three research recommendations (2,400 characters each), 800
+characters per source reference, 1,000 for the research summary, and 500 for
+an objective description. Oversized input fails before Gemini without silent
+truncation. Missing diagnosis or research evidence produces a warning and no
+model call. A valid empty proposal list is accepted. Failures clear stale
+proposals; successful retries replace the list and clear Modification errors
+while preserving unrelated state. `DoctorState.modification_summary` stores the
+report summary. Each `ModificationProposal.research_evidence_index` retains
+its validated provenance for inspection; legacy proposals may omit it.
+
+To run the **live** synthetic demonstration intentionally, with a configured
+`GOOGLE_API_KEY`:
+
+```bash
+.venv/bin/python scripts/demo_modification.py
+```
+
+It prints the summary, each proposed kind, parameters, rationale, and its
+supplied supporting recommendation. Expected output also says that no neural
+network was modified or trained. Routine tests mock Gemini. Proposal values
+are experimental choices, not known optima. Task 13 must check the real Keras
+model, layer index, optimizer, callbacks, and training setup before applying a
+proposal. Task 8 must invalidate proposals if research evidence is replaced,
+because saved indexes refer to the evidence list at proposal time.
 
 ## Shared State (Task 2A)
 
