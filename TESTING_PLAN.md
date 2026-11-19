@@ -279,15 +279,34 @@ optional model is available locally and its results are reviewed.
 ### Task 11: Tool Calling
 
 Test:
-- Agent requests a tool.
-- Tool executes.
-- Tool result returns to agent.
-- AIMessage contains tool_calls.
-- ToolMessage is produced.
-- Different agents have different toolsets.
+- An actual model-interface `AIMessage.tool_calls` structure requests the
+  Research retrieval tool; Python invokes the allowlisted LangChain tool and
+  returns a `ToolMessage` with the same call ID.
+- The second read-only observation tool reports only supplied Python state.
+  Research may access both tools, Diagnosis only observations, and Modification
+  and Evaluation neither. Unauthorized names and unknown tools are rejected.
+- Empty or malformed arguments, missing and duplicate IDs, repeated tools,
+  more than two calls, tool exceptions, and oversized or invalid results fail
+  safely before evidence reaches Research.
+- Retrieval runs after Diagnosis through the Task 10 Chroma index. Its exact
+  `ResearchSource` records reach the final structured Research invocation;
+  original source-ID, quotation, and scientific validators remain active.
+- Missing diagnosis, empty index, no relevant results, no model tool request,
+  invalid final report, timeout, and another final tool request cannot create
+  evidence or trigger Modification.
+- A successful interaction stores ordered AI and Tool messages, preserves
+  matching IDs under serialization and LangGraph's message reducer, and keeps
+  the message history bounded. Manual and automatic RAG paths still pass.
+- The offline demo uses mocked Gemini and fake vectors with real Chroma tool
+  execution. The `--live` demo is opt-in and uses only the cached local model
+  and existing Chroma index; it is never run by pytest.
 
 Expected result:
-Real LangChain tool-calling behavior.
+Real, bounded LangChain tool execution and source-grounded Research behavior.
+Run `.venv/bin/python -m pytest tests/ -q`,
+`.venv/bin/python scripts/demo_tool_calling.py`, the existing offline demos,
+`scripts/verify_setup.py`, and `git diff --check`. Do not run `--live`
+automatically.
 
 ### Task 12: Structured Output
 

@@ -69,8 +69,9 @@ Compares experiment results and determines whether to continue.
 
 Task 1, Tasks 2A–2D, the Task 3 Gemini integration, the isolated Task 4–7
 Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
-four-agent workflow, Task 9 deterministic Keras inspection, and Task 10
-vectorized research retrieval are implemented. The repository provides a validated
+four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
+research retrieval, and Task 11 read-only LangChain tool calling are implemented.
+The repository provides a validated
 Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
@@ -541,6 +542,77 @@ no longer needed. Actual semantic quality depends on the downloaded model,
 short corpus, query wording, and threshold; it needs manual review against
 representative diagnoses. Task 10 does not add live model evaluation, tool
 calling, training, or autonomous experiments.
+
+## Read-Only Agent Tool Calling (Task 11)
+
+Task 11 adds an optional Research mode that asks Gemini to request a tool before
+writing its structured report. Use `research_tool_calling=True` with
+`research_retriever=DiagnosisRetriever(store)` in the integrated graph. The
+default manual-source and automatic RAG-prefetch paths remain available; these
+three modes cannot be combined in one Research invocation. Tool calling does
+not modify a neural network, train it, or create experimental measurements.
+
+`build_agent_tool_registry()` creates two LangChain `@tool` functions bound to
+the validated `DoctorState`. Research can request
+`retrieve_neural_network_research`, which uses the existing diagnosis-derived
+Chroma retriever and returns at most four validated `ResearchSource` records.
+Research can also request `get_verified_diagnostic_observations`, which returns
+only measured metrics and diagnosis findings already in state. Diagnosis is
+permitted the observation tool; Modification and Evaluation have no Task 11
+tools. The Diagnosis Agent's existing workflow is unchanged. Python enforces
+this registry even if a model requests another agent's tool.
+
+The Research model first receives `bind_tools(...)`. Its real
+`AIMessage.tool_calls` are checked for tool name, unique call ID, and strict
+empty argument schema. Python invokes each approved LangChain tool through
+`BaseTool.invoke()` and receives a genuine `ToolMessage` with the original
+`tool_call_id`. The final Gemini invocation receives the AI and Tool messages
+and the same retrieved excerpts in the existing Research input. The original
+`ResearchReport` Pydantic schema, source-ID checks, exact supporting-quote
+checks, and conditional recommendation rules still decide whether evidence
+enters `DoctorState`. The Research tool never accepts a model-selected query,
+file path, URL, or shell command.
+
+The exchange is bounded to **one request round, at most two distinct approved
+tool calls, and one final structured ResearchReport invocation**: at most two
+Research model invocations. SDK transport retries are separate. If the model
+does not request retrieval, if the index has no relevant passage, or if a call
+fails validation, Research produces no evidence and Modification skips. An
+additional tool request from the final response is rejected. Tool-calling
+Research updates keep at most 24 recent LangChain messages; a successful trace
+looks like:
+
+```text
+AIMessage.tool_calls: retrieve_neural_network_research id=call_001
+ToolMessage: retrieve_neural_network_research tool_call_id=call_001
+```
+
+Run the default demonstration and focused tests offline:
+
+```bash
+.venv/bin/python scripts/demo_tool_calling.py
+.venv/bin/python -m pytest tests/test_tool_definitions.py tests/test_tool_execution.py tests/test_agent_tool_calling.py tests/test_tool_calling_integration.py -q
+```
+
+The offline demo uses scripted AI and structured responses, deterministic fake
+embeddings, and a real temporary Chroma index. It shows the Research evidence
+reaching Modification without a Gemini request or model training. To test live
+Gemini **deliberately**, first run the Task 10 real-local demo so its
+`doctor_research_demo` collection exists, then run:
+
+```bash
+.venv/bin/python scripts/demo_tool_calling.py --live
+```
+
+Live mode uses the existing cached MiniLM model and index without downloading
+weights or re-indexing. It makes at most two Research model invocations for a
+synthetic diagnosis. A successful live demonstration requires an actual
+`AIMessage.tool_calls` request, a matching ToolMessage, and validated Research
+evidence. The provider may choose not to call a tool or may return an invalid
+report; the mode reports that outcome without fabricating sources. The
+read-only observation tool is permissioned but the Diagnosis workflow does not
+yet request it. Full message inspection and persistent memory remain later
+tasks.
 
 ## Shared State (Task 2A)
 

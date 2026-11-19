@@ -35,6 +35,7 @@ from neural_network_doctor.graph.research_workflow import (
     NO_DIAGNOSIS as RESEARCH_NO_DIAGNOSIS,
     NO_SOURCES as RESEARCH_NO_SOURCES,
     NO_RETRIEVED_SOURCES,
+    NO_TOOL_CALL, NO_RETRIEVAL_TOOL,
     make_research_node,
 )
 from neural_network_doctor.graph.state import DoctorState, ExecutionTrace
@@ -79,6 +80,10 @@ def _outcome(name: AgentName, update: dict[str, object]) -> tuple[str, str]:
             return "skipped", "no supplied research sources"
         if _has_value(update, "warnings", NO_RETRIEVED_SOURCES):
             return "skipped", "no relevant retrieved research sources"
+        if _has_value(update, "warnings", NO_TOOL_CALL):
+            return "skipped", "research did not request a tool"
+        if _has_value(update, "warnings", NO_RETRIEVAL_TOOL):
+            return "skipped", "research did not request retrieval"
     if name == "modification":
         if _has_value(update, "warnings", MODIFICATION_NO_DIAGNOSIS):
             return "skipped", "no diagnosis findings"
@@ -119,6 +124,7 @@ def build_integrated_graph(
     research_sources: Sequence[ResearchSource] = (),
     *,
     research_retriever: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
+    research_tool_calling: bool = False,
     diagnosis_client_factory: ClientFactory = create_gemini_client,
     research_client_factory: ClientFactory = create_gemini_client,
     modification_client_factory: ClientFactory = create_gemini_client,
@@ -146,7 +152,9 @@ def build_integrated_graph(
         "research",
         _traced("research", make_research_node(
             research_sources, research_client_factory, debug_api=debug_api,
-            source_provider=research_retriever,
+            source_provider=None if research_tool_calling else research_retriever,
+            tool_calling=research_tool_calling,
+            tool_retriever=research_retriever if research_tool_calling else None,
         )),
     )
     builder.add_node(
@@ -174,6 +182,7 @@ def invoke_integrated_graph(
     research_sources: Sequence[ResearchSource] = (),
     *,
     research_retriever: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
+    research_tool_calling: bool = False,
     diagnosis_client_factory: ClientFactory = create_gemini_client,
     research_client_factory: ClientFactory = create_gemini_client,
     modification_client_factory: ClientFactory = create_gemini_client,
@@ -187,6 +196,7 @@ def invoke_integrated_graph(
     graph = build_integrated_graph(
         research_sources,
         research_retriever=research_retriever,
+        research_tool_calling=research_tool_calling,
         diagnosis_client_factory=diagnosis_client_factory,
         research_client_factory=research_client_factory,
         modification_client_factory=modification_client_factory,
