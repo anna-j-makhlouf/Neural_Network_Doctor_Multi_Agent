@@ -564,9 +564,11 @@ this registry even if a model requests another agent's tool.
 
 The Research model first receives `bind_tools(...)`. Its real
 `AIMessage.tool_calls` are checked for tool name, unique call ID, and strict
-empty argument schema. Python invokes each approved LangChain tool through
-`BaseTool.invoke()` and receives a genuine `ToolMessage` with the original
-`tool_call_id`. The final Gemini invocation receives the AI and Tool messages
+empty argument schema. Gemini may supply an empty or block-based content list
+alongside a tool call; the executor accepts bounded, supported blocks but uses
+only `tool_calls` to select and execute tools. Python invokes each approved
+LangChain tool through `BaseTool.invoke()` and receives a genuine `ToolMessage`
+with the original `tool_call_id`. The final Gemini invocation receives the AI and Tool messages
 and the same retrieved excerpts in the existing Research input. The original
 `ResearchReport` Pydantic schema, source-ID checks, exact supporting-quote
 checks, and conditional recommendation rules still decide whether evidence

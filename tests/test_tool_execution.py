@@ -44,6 +44,35 @@ def test_executor_runs_approved_tools_with_matching_langchain_messages() -> None
     assert json.loads(messages[0].content) == {"sources": []}
 
 
+@pytest.mark.parametrize("content", [
+    [],
+    [{"type": "text", "text": "Searching the approved index."}],
+    [
+        {"type": "thinking", "thinking": "Use the approved retrieval tool.", "signature": "YWJj"},
+        {"type": "text", "text": "Requesting research."},
+        {"type": "tool_call", "name": RETRIEVAL_TOOL, "args": {}, "id": "call_001"},
+    ],
+    [{
+        "type": "text", "text": "Searching.", "index": "0",
+        "annotations": [{"type": "citation", "url": "https://example.com"}],
+        "extras": {"signature": "YWJj", "provider": "google_genai"},
+    }],
+])
+def test_gemini_list_content_preserves_real_tool_call_execution(content: list[object]) -> None:
+    calls: list[int] = []
+    response = AIMessage(
+        content=content,
+        response_metadata={"model_provider": "google_genai", "model_name": "gemini-3.5-flash-lite"},
+        tool_calls=[{"name": RETRIEVAL_TOOL, "args": {}, "id": "call_001", "type": "tool_call"}],
+    )
+    original = response.model_dump(mode="python")
+    messages = execute_tool_calls(response, agent="research", registry=_registry(calls))
+    assert calls == [1]
+    assert len(messages) == 1 and messages[0].tool_call_id == "call_001"
+    assert messages[0].name == RETRIEVAL_TOOL
+    assert response.model_dump(mode="python") == original
+
+
 def test_diagnosis_permission_executes_observation_but_not_retrieval() -> None:
     calls: list[int] = []
     registry = _registry(calls)
@@ -102,10 +131,60 @@ def test_tool_exception_is_sanitized() -> None:
 def test_oversized_request_content_is_rejected_without_execution() -> None:
     calls: list[int] = []
     message = _message((RETRIEVAL_TOOL, {}, "call_001"))
-    message.content = "x" * 2_001
+    message.content = "x" * 17_000
     with pytest.raises(ToolExecutionError) as exc:
         execute_tool_calls(message, agent="research", registry=_registry(calls))
     assert exc.value.code == "invalid_tool_content"
+    assert calls == []
+
+
+@pytest.mark.parametrize("content", [
+    [{"type": "text", "text": "x" * 17_000}],
+    [{"type": "text", "text": 123}],
+    [{"type": "file", "file_id": "file://private"}],
+    [{"type": "executable_code", "code": "print(1)"}],
+    [{"type": "tool_call", "name": "run_shell", "args": {}, "id": "call_001"}],
+    [{"type": "thinking", "thinking": object()}],
+    [{"type": "text", "text": "search", "annotations": "not a list"}],
+    [{"type": "text", "text": "search", "extras": ["not a mapping"]}],
+])
+def test_malformed_or_oversized_content_blocks_never_execute_tools(content: list[object]) -> None:
+    calls: list[int] = []
+    response = _message((RETRIEVAL_TOOL, {}, "call_001"))
+    response.content = content
+    with pytest.raises(ToolExecutionError) as exc:
+        execute_tool_calls(response, agent="research", registry=_registry(calls))
+    assert exc.value.code == "invalid_tool_content"
+    assert calls == []
+
+
+@pytest.mark.parametrize("name,args,identifier,expected", [
+    ("run_shell", {}, "call_001", "unknown_tool"),
+    (RETRIEVAL_TOOL, {"path": "/private"}, "call_001", "invalid_arguments"),
+    (RETRIEVAL_TOOL, {}, None, "missing_call_id"),
+])
+def test_structured_content_does_not_bypass_tool_call_guards(
+    name: str, args: dict[str, object], identifier: str | None, expected: str,
+) -> None:
+    calls: list[int] = []
+    response = AIMessage(content=[{"type": "text", "text": "I want a tool."}], tool_calls=[
+        {"name": name, "args": args, "id": identifier, "type": "tool_call"},
+    ])
+    with pytest.raises(ToolExecutionError) as exc:
+        execute_tool_calls(response, agent="research", registry=_registry(calls))
+    assert exc.value.code == expected
+    assert calls == []
+
+
+def test_structured_content_does_not_bypass_duplicate_call_ids() -> None:
+    calls: list[int] = []
+    response = AIMessage(content=[], tool_calls=[
+        {"name": RETRIEVAL_TOOL, "args": {}, "id": "same", "type": "tool_call"},
+        {"name": OBSERVATION_TOOL, "args": {}, "id": "same", "type": "tool_call"},
+    ])
+    with pytest.raises(ToolExecutionError) as exc:
+        execute_tool_calls(response, agent="research", registry=_registry(calls))
+    assert exc.value.code == "duplicate_call_id"
     assert calls == []
 
 

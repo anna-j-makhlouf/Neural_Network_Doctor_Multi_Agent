@@ -282,6 +282,10 @@ Test:
 - An actual model-interface `AIMessage.tool_calls` structure requests the
   Research retrieval tool; Python invokes the allowlisted LangChain tool and
   returns a `ToolMessage` with the same call ID.
+- Gemini-style empty and structured-list content is accepted within a bounded
+  serialized size; malformed, oversized, and executable content blocks are
+  rejected. Only `tool_calls` can select a tool. The original AIMessage and
+  matching ToolMessage serialize for the installed Gemini final-response path.
 - The second read-only observation tool reports only supplied Python state.
   Research may access both tools, Diagnosis only observations, and Modification
   and Evaluation neither. Unauthorized names and unknown tools are rejected.

@@ -38,7 +38,9 @@ def _offline_clients() -> tuple[MagicMock, MagicMock, MagicMock, MagicMock]:
         "summary": "The measured gap may be consistent with overfitting.",
     }
     research.return_value.bind_tools.return_value.invoke.return_value = AIMessage(
-        content="", tool_calls=[{
+        content=[],
+        response_metadata={"model_provider": "google_genai", "model_name": "gemini-3.5-flash-lite"},
+        tool_calls=[{
             "name": RETRIEVAL_TOOL, "args": {}, "id": "offline_call_001", "type": "tool_call",
         }],
     )

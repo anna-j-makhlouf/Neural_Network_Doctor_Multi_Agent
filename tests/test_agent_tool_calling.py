@@ -6,10 +6,14 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+from google.genai.types import Candidate, Content, FunctionCall, Part
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_google_genai.chat_models import GoogleRateLimitError
+from langchain_google_genai.chat_models import _parse_chat_history, _parse_response_candidate
 
-from neural_network_doctor.agents.research import ResearchSource
+from neural_network_doctor.agents.research import ResearchReport, ResearchSource
 from neural_network_doctor.graph.research_workflow import (
     NO_RETRIEVED_SOURCES, NO_TOOL_CALL, invoke_research_graph,
 )
@@ -90,6 +94,100 @@ def test_requested_retrieval_returns_matching_tool_message_and_grounded_report()
     assert client.bind_tools.call_count == client.bind_tools.return_value.invoke.call_count == 1
     assert client.with_structured_output.return_value.invoke.call_count == 1
     assert DoctorState.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.parametrize("content", [
+    [],
+    [{"type": "text", "text": "Searching the local index."}],
+])
+def test_gemini_list_content_is_forwarded_unchanged_and_final_history_serializes(
+    content: list[object],
+) -> None:
+    request = _request()
+    request.content = content
+    request.response_metadata = {"model_provider": "google_genai", "model_name": "gemini-3.5-flash-lite"}
+    client = _client(request)
+    result = _invoke(client)
+    assert not result.errors and result.research_evidence
+    assert result.messages[0].content == content
+    assert result.messages[1].tool_call_id == "call_001"
+    final_messages = client.with_structured_output.return_value.invoke.call_args.args[0]
+    assert final_messages[-2] is request
+    assert final_messages[-1].tool_call_id == request.tool_calls[0]["id"]
+    # This installed Gemini adapter uses this serializer for the final model call.
+    _, history = _parse_chat_history(final_messages, model="gemini-3.5-flash-lite")
+    assert [item.role for item in history] == ["user", "model", "user"]
+    assert any(part.function_call and part.function_call.name == RETRIEVAL_TOOL for part in history[1].parts)
+    assert any(part.function_response and part.function_response.name == RETRIEVAL_TOOL for part in history[2].parts)
+    assert DoctorState.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.parametrize("include_text", [False, True])
+def test_installed_gemini_parser_tool_response_executes_and_replays_signature(
+    include_text: bool,
+) -> None:
+    parts = [Part(text="Searching the approved index.")] if include_text else []
+    parts.append(Part(
+        function_call=FunctionCall(
+            id="provider_call_001", name=RETRIEVAL_TOOL, args={},
+        ),
+        thought_signature=b"provider-signature",
+    ))
+    request = _parse_response_candidate(
+        Candidate(content=Content(role="model", parts=parts)),
+        model_name="gemini-3.5-flash-lite",
+    )
+    assert isinstance(request.content, list)
+    assert request.tool_calls[0]["id"] == "provider_call_001"
+    client = _client(request)
+    result = _invoke(client)
+    assert not result.errors and result.research_evidence
+    assert result.messages[0].tool_calls[0]["id"] == result.messages[1].tool_call_id
+    assert result.messages[0].content == request.content
+    assert result.messages[0].additional_kwargs == request.additional_kwargs
+    final_messages = client.with_structured_output.return_value.invoke.call_args.args[0]
+    assert final_messages[-2] is request
+    _, history = _parse_chat_history(final_messages, model="gemini-3.5-flash-lite")
+    function_parts = [part for part in history[1].parts if part.function_call]
+    assert len(function_parts) == 1
+    assert function_parts[0].function_call.name == RETRIEVAL_TOOL
+    assert function_parts[0].thought_signature == b"provider-signature"
+    assert history[2].parts[0].function_response.name == RETRIEVAL_TOOL
+
+
+def test_installed_structured_output_accepts_tool_history_without_api_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = _parse_response_candidate(
+        Candidate(content=Content(role="model", parts=[Part(
+            function_call=FunctionCall(id="provider_call_001", name=RETRIEVAL_TOOL, args={}),
+        )])),
+        model_name="gemini-3.5-flash-lite",
+    )
+    mocked_workflow_client = _client(request)
+    result = _invoke(mocked_workflow_client)
+    assert not result.errors and result.research_evidence
+    final_messages = mocked_workflow_client.with_structured_output.return_value.invoke.call_args.args[0]
+    seen: list[list[object]] = []
+
+    def fake_generate(self, messages, *args, **kwargs):
+        seen.append(messages)
+        _, history = _parse_chat_history(messages, model="gemini-3.5-flash-lite")
+        assert history[1].parts[0].function_call.name == RETRIEVAL_TOOL
+        assert history[2].parts[0].function_response.name == RETRIEVAL_TOOL
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(
+            content='{"recommendations": [], "summary": "No model-specific result was measured."}'
+        ))])
+
+    monkeypatch.setattr(ChatGoogleGenerativeAI, "_generate", fake_generate)
+    installed_client = ChatGoogleGenerativeAI(
+        model="gemini-3.5-flash-lite", api_key="unit-test-placeholder"
+    )
+    parsed = installed_client.with_structured_output(
+        ResearchReport, method="json_schema"
+    ).invoke(final_messages)
+    assert seen and parsed.summary == "No model-specific result was measured."
+    assert parsed.recommendations == []
 
 
 def test_missing_diagnosis_skips_model_and_retriever() -> None:
