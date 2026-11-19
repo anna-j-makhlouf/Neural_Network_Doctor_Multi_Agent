@@ -121,6 +121,7 @@ def build_integrated_graph(
     evaluation_client_factory: ClientFactory = create_gemini_client,
     diagnosis_debug_validation: bool = False,
     evaluation_debug_validation: bool = False,
+    debug_api: bool = False,
 ) -> CompiledStateGraph:
     """Compile the four existing agents in a fixed, guarded sequence.
 
@@ -133,22 +134,24 @@ def build_integrated_graph(
         "diagnosis",
         _traced("diagnosis", make_diagnosis_node(
             diagnosis_client_factory, debug_validation=diagnosis_debug_validation,
+            debug_api=debug_api,
         )),
     )
     builder.add_node(
         "research",
         _traced("research", make_research_node(
-            research_sources, research_client_factory,
+            research_sources, research_client_factory, debug_api=debug_api,
         )),
     )
     builder.add_node(
         "modification",
-        _traced("modification", make_modification_node(modification_client_factory)),
+        _traced("modification", make_modification_node(modification_client_factory, debug_api=debug_api)),
     )
     builder.add_node(
         "evaluation",
         _traced("evaluation", make_evaluation_node(
             evaluation_client_factory, debug_validation=evaluation_debug_validation,
+            debug_api=debug_api,
         )),
     )
     builder.add_edge(START, "diagnosis")
@@ -169,6 +172,7 @@ def invoke_integrated_graph(
     evaluation_client_factory: ClientFactory = create_gemini_client,
     diagnosis_debug_validation: bool = False,
     evaluation_debug_validation: bool = False,
+    debug_api: bool = False,
 ) -> DoctorState:
     """Run the fixed graph and validate both state boundaries."""
     graph = build_integrated_graph(
@@ -179,5 +183,6 @@ def invoke_integrated_graph(
         evaluation_client_factory=evaluation_client_factory,
         diagnosis_debug_validation=diagnosis_debug_validation,
         evaluation_debug_validation=evaluation_debug_validation,
+        debug_api=debug_api,
     )
     return invoke_doctor_graph(initial_state, graph)

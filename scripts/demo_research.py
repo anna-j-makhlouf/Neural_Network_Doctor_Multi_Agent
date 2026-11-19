@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 
 from neural_network_doctor.agents.research import ResearchSource
@@ -38,7 +39,13 @@ DEMO_SOURCES = (
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--debug-api", action="store_true",
+        help="Show allowlisted provider error metadata if the API request fails.",
+    )
+    args = parser.parse_args([] if argv is None else argv)
     print("Synthetic diagnosis only; source excerpts are manually supplied Keras documentation paraphrases.")
     state = DoctorState(
         diagnosis_findings=[DiagnosisFinding(
@@ -59,6 +66,7 @@ def main() -> int:
         result = invoke_research_graph(
             state, DEMO_SOURCES,
             client_factory=lambda: create_gemini_client(config),
+            debug_api=args.debug_api,
         )
     except Exception:
         print("Research demo failed: graph execution error.", file=sys.stderr)
@@ -77,4 +85,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

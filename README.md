@@ -386,6 +386,26 @@ agent demos remain the explicit live checks. Task 15's conditional routing and
 Task 16's autonomous experiment loop still require real model tools and
 measured results from later tasks.
 
+If an integrated or isolated Gemini call fails, `debug_api=True` on the graph
+builder or invoke function adds a safe diagnostic to that agent's error. The
+diagnostic includes its agent, exception class, numeric HTTP status when
+available, an allowlisted provider category, and whether retrying appears
+useful. Normal errors remain sanitized. This flag never prints credentials,
+prompts, provider messages, or raw responses; the execution trace stays
+generic. A `retryable=yes` result is an estimate and does not mean the SDK
+has not already used its configured retries.
+
+To make **one deliberate live diagnosis call** with this diagnostic, run:
+
+```bash
+.venv/bin/python scripts/demo_diagnosis.py --debug-api
+```
+
+The other isolated live demos also accept `--debug-api`, including
+`scripts/demo_evaluation.py`. This diagnostic flag is independent of their
+existing `--debug-validation` flag for rejected model outputs. No routine
+test or offline demo makes a live Gemini request.
+
 ## Shared State (Task 2A)
 
 `DoctorState` in `src/neural_network_doctor/graph/state.py` holds model and

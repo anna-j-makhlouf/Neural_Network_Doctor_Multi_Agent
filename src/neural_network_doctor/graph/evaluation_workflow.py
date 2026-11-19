@@ -23,6 +23,7 @@ from neural_network_doctor.agents.evaluation import (
 )
 from neural_network_doctor.graph.state import DoctorState
 from neural_network_doctor.graph.workflow import invoke_doctor_graph
+from neural_network_doctor.utils.api_diagnostics import api_failure_message
 from neural_network_doctor.utils.gemini import GeminiConfigurationError, create_gemini_client
 
 
@@ -137,7 +138,7 @@ def _validation_failure(
 
 def make_evaluation_node(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
-    *, debug_validation: bool = False,
+    *, debug_validation: bool = False, debug_api: bool = False,
 ) -> Callable[[DoctorState], dict[str, object]]:
     """Create the validated evaluation node for either workflow."""
 
@@ -161,22 +162,22 @@ def make_evaluation_node(
             )
             response = structured.invoke(evaluation_messages(assessment), max_output_tokens=768)
             report = validate_evaluation_report(response, assessment)
-        except GeminiConfigurationError:
-            return _explanation_failure(state, assessment, "Gemini configuration failed. Check GOOGLE_API_KEY and GEMINI settings.")
-        except GoogleAuthenticationError:
-            return _explanation_failure(state, assessment, "Gemini authentication failed. Check GOOGLE_API_KEY.")
-        except GooglePermissionDeniedError:
-            return _explanation_failure(state, assessment, "Gemini access was denied. Check key permissions and model access.")
-        except GoogleRateLimitError:
-            return _explanation_failure(state, assessment, "Gemini rate limit or quota reached. Try again later.")
-        except (TimeoutError, httpx.TimeoutException):
-            return _explanation_failure(state, assessment, "Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.")
-        except (GoogleInvalidRequestError, GoogleModelNotFoundError):
-            return _explanation_failure(state, assessment, "Gemini request was rejected. Check GEMINI_MODEL and the prompt.")
-        except GoogleAPIError:
-            return _explanation_failure(state, assessment, "Gemini service is temporarily unavailable. Try again later.")
-        except ChatGoogleGenerativeAIError:
-            return _explanation_failure(state, assessment, "Gemini request failed. Check the model configuration.")
+        except GeminiConfigurationError as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini configuration failed. Check GOOGLE_API_KEY and GEMINI settings.", "Evaluation", error, enabled=debug_api))
+        except GoogleAuthenticationError as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini authentication failed. Check GOOGLE_API_KEY.", "Evaluation", error, enabled=debug_api))
+        except GooglePermissionDeniedError as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini access was denied. Check key permissions and model access.", "Evaluation", error, enabled=debug_api))
+        except GoogleRateLimitError as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini rate limit or quota reached. Try again later.", "Evaluation", error, enabled=debug_api))
+        except (TimeoutError, httpx.TimeoutException) as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.", "Evaluation", error, enabled=debug_api))
+        except (GoogleInvalidRequestError, GoogleModelNotFoundError) as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini request was rejected. Check GEMINI_MODEL and the prompt.", "Evaluation", error, enabled=debug_api))
+        except GoogleAPIError as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini service is temporarily unavailable. Try again later.", "Evaluation", error, enabled=debug_api))
+        except ChatGoogleGenerativeAIError as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini request failed. Check the model configuration.", "Evaluation", error, enabled=debug_api))
         except (NotImplementedError, AttributeError):
             return _explanation_failure(state, assessment, "The selected Gemini client does not support structured evaluation output.")
         except EvaluationValidationError as error:
@@ -210,8 +211,8 @@ def make_evaluation_node(
                 debug_validation=debug_validation, rule="structured_output",
                 reason="Structured output setup or parsing failed.",
             )
-        except Exception:
-            return _explanation_failure(state, assessment, "Gemini evaluation failed. Check network and configuration.")
+        except Exception as error:
+            return _explanation_failure(state, assessment, api_failure_message("Gemini evaluation failed. Check network and configuration.", "Evaluation", error, enabled=debug_api))
 
         if assessment.remaining_attempts == 0 and report.recommended_decision == "continue":
             # Budget is authoritative; discard prose that could imply another attempt.
@@ -234,13 +235,13 @@ def make_evaluation_node(
 
 def build_evaluation_graph(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
-    *, debug_validation: bool = False,
+    *, debug_validation: bool = False, debug_api: bool = False,
 ) -> CompiledStateGraph:
     """Compile one evaluation node; only Python compares validation scores."""
     builder = StateGraph(DoctorState)
     builder.add_node(
         "evaluation_agent",
-        make_evaluation_node(client_factory, debug_validation=debug_validation),
+        make_evaluation_node(client_factory, debug_validation=debug_validation, debug_api=debug_api),
     )
     builder.add_edge(START, "evaluation_agent")
     builder.add_edge("evaluation_agent", END)
@@ -250,10 +251,10 @@ def build_evaluation_graph(
 def invoke_evaluation_graph(
     initial_state: DoctorState,
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
-    *, debug_validation: bool = False,
+    *, debug_validation: bool = False, debug_api: bool = False,
 ) -> DoctorState:
     """Validate both state boundaries around the isolated evaluation graph."""
     return invoke_doctor_graph(
         initial_state,
-        build_evaluation_graph(client_factory, debug_validation=debug_validation),
+        build_evaluation_graph(client_factory, debug_validation=debug_validation, debug_api=debug_api),
     )

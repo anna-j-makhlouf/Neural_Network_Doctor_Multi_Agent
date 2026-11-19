@@ -625,7 +625,7 @@ def test_demo_debug_flag_is_opt_in_without_invoking_client(
 ) -> None:
     from scripts import demo_diagnosis
 
-    called: list[bool] = []
+    called: list[tuple[bool, bool]] = []
     monkeypatch.setattr(
         demo_diagnosis, "load_gemini_config",
         lambda: SimpleNamespace(model="offline-test-model"),
@@ -633,8 +633,8 @@ def test_demo_debug_flag_is_opt_in_without_invoking_client(
     forbidden_client = MagicMock(side_effect=AssertionError("client must not be called"))
     monkeypatch.setattr(demo_diagnosis, "create_gemini_client", forbidden_client)
 
-    def fake_invoke(state: DoctorState, *, client_factory: object, debug_validation: bool) -> DoctorState:
-        called.append(debug_validation)
+    def fake_invoke(state: DoctorState, *, client_factory: object, debug_validation: bool, debug_api: bool) -> DoctorState:
+        called.append((debug_validation, debug_api))
         detail = " Debug [metric_value]: Claimed metric value was not measured." if debug_validation else ""
         return state.with_updates(errors=[f"Diagnosis: Gemini returned an unsupported diagnosis claim.{detail}"])
 
@@ -643,7 +643,9 @@ def test_demo_debug_flag_is_opt_in_without_invoking_client(
     assert "Debug [" not in capsys.readouterr().err
     assert demo_diagnosis.main(["--debug-validation"]) == 1
     assert "Debug [metric_value]" in capsys.readouterr().err
-    assert called == [False, True]
+    assert demo_diagnosis.main(["--debug-api"]) == 1
+    capsys.readouterr()
+    assert called == [(False, False), (True, False), (False, True)]
     forbidden_client.assert_not_called()
 
 

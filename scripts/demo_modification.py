@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 
 from neural_network_doctor.graph.modification_workflow import invoke_modification_graph
@@ -11,7 +12,13 @@ from neural_network_doctor.utils.gemini import (
 )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--debug-api", action="store_true",
+        help="Show allowlisted provider error metadata if the API request fails.",
+    )
+    args = parser.parse_args([] if argv is None else argv)
     print("Synthetic diagnosis and manually supplied research guidance; no model is modified or trained.")
     state = DoctorState(
         diagnosis_findings=[DiagnosisFinding(
@@ -55,7 +62,8 @@ def main() -> int:
     print(f"Calling Gemini model {config.model} with {len(state.research_evidence)} supplied recommendations...")
     try:
         result = invoke_modification_graph(
-            state, client_factory=lambda: create_gemini_client(config)
+            state, client_factory=lambda: create_gemini_client(config),
+            debug_api=args.debug_api,
         )
     except Exception:
         print("Modification demo failed: graph execution error.", file=sys.stderr)
@@ -79,4 +87,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

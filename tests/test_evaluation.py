@@ -708,12 +708,12 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
     forbidden = MagicMock(side_effect=AssertionError("No live client in tests"))
     monkeypatch.setattr(demo_evaluation, "create_gemini_client", forbidden)
 
-    called: list[bool] = []
+    called: list[tuple[bool, bool]] = []
 
     def success(
-        state: DoctorState, *, client_factory: object, debug_validation: bool,
+        state: DoctorState, *, client_factory: object, debug_validation: bool, debug_api: bool,
     ) -> DoctorState:
-        called.append(debug_validation)
+        called.append((debug_validation, debug_api))
         assert len(state.experiment_history) == 2
         assert state.baseline_protocol == state.experiment_protocol
         return state.with_updates(
@@ -730,12 +730,12 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
     assert "Best measured candidate: experiment_1" in printed
     assert "Remaining attempt budget: 1" in printed
     assert "No neural network was loaded, modified, or trained" in printed
-    assert called == [False]
+    assert called == [(False, False)]
 
     def failure(
-        state: DoctorState, *, client_factory: object, debug_validation: bool,
+        state: DoctorState, *, client_factory: object, debug_validation: bool, debug_api: bool,
     ) -> DoctorState:
-        called.append(debug_validation)
+        called.append((debug_validation, debug_api))
         detail = " Debug [numeric_claim]: Numerical claim was not measured." if debug_validation else ""
         return state.with_updates(
             errors=[f"Evaluation: Gemini returned unsupported evaluation claims.{detail}"]
@@ -747,5 +747,7 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
     assert "Debug [" not in capsys.readouterr().err
     assert demo_evaluation.main(["--debug-validation"]) == 1
     assert "Debug [numeric_claim]" in capsys.readouterr().err
-    assert called == [False, False, True]
+    assert demo_evaluation.main(["--debug-api"]) == 1
+    capsys.readouterr()
+    assert called == [(False, False), (False, False), (True, False), (False, True)]
     forbidden.assert_not_called()

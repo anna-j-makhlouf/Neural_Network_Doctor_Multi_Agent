@@ -208,6 +208,9 @@ Test:
 - The offline demo runs both a complete four-mock scenario and a no-history
   scenario where Evaluation makes no mock call. It labels all metrics and
   model references as synthetic and research excerpts as manually supplied.
+- Mocked provider failures verify that opt-in API diagnostics expose only the
+  agent, exception class, numeric status, allowlisted category, and retry
+  estimate; default errors and graph traces remain sanitized.
 
 Expected result:
 Successful, bounded multi-agent workflow without a training engine, RAG, or

@@ -30,6 +30,7 @@ from neural_network_doctor.agents.diagnosis import (
 )
 from neural_network_doctor.graph.state import DoctorState
 from neural_network_doctor.graph.workflow import invoke_doctor_graph
+from neural_network_doctor.utils.api_diagnostics import api_failure_message
 from neural_network_doctor.utils.gemini import GeminiConfigurationError, create_gemini_client
 
 
@@ -101,6 +102,7 @@ def make_diagnosis_node(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *,
     debug_validation: bool = False,
+    debug_api: bool = False,
 ) -> Callable[[DoctorState], dict[str, object]]:
     """Create a diagnosis node; create Gemini only if measurements exist."""
 
@@ -121,22 +123,22 @@ def make_diagnosis_node(
             )
             response = structured_client.invoke(diagnosis_messages(evidence), max_output_tokens=512)
             report = validate_diagnosis_report(response, evidence)
-        except GeminiConfigurationError:
-            return _failure(state, "Gemini configuration failed. Check GOOGLE_API_KEY and GEMINI settings.")
-        except GoogleAuthenticationError:
-            return _failure(state, "Gemini authentication failed. Check GOOGLE_API_KEY.")
-        except GooglePermissionDeniedError:
-            return _failure(state, "Gemini access was denied. Check key permissions and model access.")
-        except GoogleRateLimitError:
-            return _failure(state, "Gemini rate limit or quota reached. Try again later.")
-        except (TimeoutError, httpx.TimeoutException):
-            return _failure(state, "Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.")
-        except (GoogleInvalidRequestError, GoogleModelNotFoundError):
-            return _failure(state, "Gemini request was rejected. Check GEMINI_MODEL and the prompt.")
-        except GoogleAPIError:
-            return _failure(state, "Gemini service is temporarily unavailable. Try again later.")
-        except ChatGoogleGenerativeAIError:
-            return _failure(state, "Gemini request failed. Check the model configuration.")
+        except GeminiConfigurationError as error:
+            return _failure(state, api_failure_message("Gemini configuration failed. Check GOOGLE_API_KEY and GEMINI settings.", "Diagnosis", error, enabled=debug_api))
+        except GoogleAuthenticationError as error:
+            return _failure(state, api_failure_message("Gemini authentication failed. Check GOOGLE_API_KEY.", "Diagnosis", error, enabled=debug_api))
+        except GooglePermissionDeniedError as error:
+            return _failure(state, api_failure_message("Gemini access was denied. Check key permissions and model access.", "Diagnosis", error, enabled=debug_api))
+        except GoogleRateLimitError as error:
+            return _failure(state, api_failure_message("Gemini rate limit or quota reached. Try again later.", "Diagnosis", error, enabled=debug_api))
+        except (TimeoutError, httpx.TimeoutException) as error:
+            return _failure(state, api_failure_message("Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.", "Diagnosis", error, enabled=debug_api))
+        except (GoogleInvalidRequestError, GoogleModelNotFoundError) as error:
+            return _failure(state, api_failure_message("Gemini request was rejected. Check GEMINI_MODEL and the prompt.", "Diagnosis", error, enabled=debug_api))
+        except GoogleAPIError as error:
+            return _failure(state, api_failure_message("Gemini service is temporarily unavailable. Try again later.", "Diagnosis", error, enabled=debug_api))
+        except ChatGoogleGenerativeAIError as error:
+            return _failure(state, api_failure_message("Gemini request failed. Check the model configuration.", "Diagnosis", error, enabled=debug_api))
         except (NotImplementedError, AttributeError):
             return _failure(state, "The selected Gemini client does not support structured diagnosis output.")
         except DiagnosisValidationError as error:
@@ -169,8 +171,8 @@ def make_diagnosis_node(
                 debug_validation=debug_validation, rule="structured_output",
                 reason="Structured output setup or parsing failed.",
             )
-        except Exception:
-            return _failure(state, "Gemini diagnosis failed. Check network and configuration.")
+        except Exception as error:
+            return _failure(state, api_failure_message("Gemini diagnosis failed. Check network and configuration.", "Diagnosis", error, enabled=debug_api))
 
         # Full-list replacement makes a retry idempotent. Duplicate model entries
         # are collapsed while preserving first occurrence and stable order.
@@ -191,12 +193,13 @@ def build_diagnosis_graph(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *,
     debug_validation: bool = False,
+    debug_api: bool = False,
 ) -> CompiledStateGraph:
     """Compile the isolated diagnosis workflow."""
     builder = StateGraph(DoctorState)
     builder.add_node(
         "diagnosis_agent",
-        make_diagnosis_node(client_factory, debug_validation=debug_validation),
+        make_diagnosis_node(client_factory, debug_validation=debug_validation, debug_api=debug_api),
     )
     builder.add_edge(START, "diagnosis_agent")
     builder.add_edge("diagnosis_agent", END)
@@ -208,9 +211,10 @@ def invoke_diagnosis_graph(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *,
     debug_validation: bool = False,
+    debug_api: bool = False,
 ) -> DoctorState:
     """Validate graph input and final partial update."""
     return invoke_doctor_graph(
         initial_state,
-        build_diagnosis_graph(client_factory, debug_validation=debug_validation),
+        build_diagnosis_graph(client_factory, debug_validation=debug_validation, debug_api=debug_api),
     )

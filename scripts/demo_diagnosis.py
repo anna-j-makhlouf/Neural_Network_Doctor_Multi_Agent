@@ -17,6 +17,10 @@ def main(argv: list[str] | None = None) -> int:
         "--debug-validation", action="store_true",
         help="Show safe schema or claim-rejection reasons if validation fails.",
     )
+    parser.add_argument(
+        "--debug-api", action="store_true",
+        help="Show allowlisted provider error metadata if the API request fails.",
+    )
     args = parser.parse_args(argv)
     print("Synthetic example only; these metrics were not measured from a trained model.")
     state = DoctorState(
@@ -38,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
             state,
             client_factory=lambda: create_gemini_client(config),
             debug_validation=args.debug_validation,
+            debug_api=args.debug_api,
         )
     except Exception:
         print("Diagnosis demo failed: graph execution error.", file=sys.stderr)

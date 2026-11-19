@@ -556,7 +556,8 @@ def test_demo_uses_supplied_context_and_reports_failure_offline(
     forbidden = MagicMock(side_effect=AssertionError("No live client in tests"))
     monkeypatch.setattr(demo_modification, "create_gemini_client", forbidden)
 
-    def success(state: DoctorState, *, client_factory: object) -> DoctorState:
+    def success(state: DoctorState, *, client_factory: object, debug_api: bool) -> DoctorState:
+        assert debug_api is False
         assert len(state.research_evidence) == 2
         return state.with_updates(
             modification_summary="One research-backed experiment.",
@@ -576,10 +577,12 @@ def test_demo_uses_supplied_context_and_reports_failure_offline(
 
     monkeypatch.setattr(
         demo_modification, "invoke_modification_graph",
-        lambda state, *, client_factory: state.with_updates(
+        lambda state, *, client_factory, debug_api: state.with_updates(
             errors=["Modification: offline simulated failure"]
         ),
     )
     assert demo_modification.main() == 1
+    assert "offline simulated failure" in capsys.readouterr().err
+    assert demo_modification.main(["--debug-api"]) == 1
     assert "offline simulated failure" in capsys.readouterr().err
     forbidden.assert_not_called()

@@ -59,6 +59,10 @@ def main(argv: list[str] | None = None) -> int:
         "--debug-validation", action="store_true",
         help="Show safe schema or claim-rejection reasons if validation fails.",
     )
+    parser.add_argument(
+        "--debug-api", action="store_true",
+        help="Show allowlisted provider error metadata if the API request fails.",
+    )
     args = parser.parse_args(argv)
     print("All performance numbers are synthetic; no Keras model was loaded, modified, or trained.")
     state = synthetic_state()
@@ -85,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
         result = invoke_evaluation_graph(
             state, client_factory=lambda: create_gemini_client(config),
             debug_validation=args.debug_validation,
+            debug_api=args.debug_api,
         )
     except Exception:
         print("Evaluation demo failed: graph execution error.", file=sys.stderr)

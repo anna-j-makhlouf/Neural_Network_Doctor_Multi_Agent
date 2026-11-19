@@ -405,7 +405,8 @@ def test_demo_prints_supplied_sources_and_reports_failure_offline(
     forbidden_client = MagicMock(side_effect=AssertionError("No live client in tests"))
     monkeypatch.setattr(demo_research, "create_gemini_client", forbidden_client)
 
-    def success(state: DoctorState, sources: object, *, client_factory: object) -> DoctorState:
+    def success(state: DoctorState, sources: object, *, client_factory: object, debug_api: bool) -> DoctorState:
+        assert debug_api is False
         assert len(sources) == 2
         return state.with_updates(
             research_summary="Conditional source guidance.",
@@ -424,10 +425,12 @@ def test_demo_prints_supplied_sources_and_reports_failure_offline(
 
     monkeypatch.setattr(
         demo_research, "invoke_research_graph",
-        lambda state, sources, *, client_factory: state.with_updates(
+        lambda state, sources, *, client_factory, debug_api: state.with_updates(
             errors=["Research: offline simulated failure"]
         ),
     )
     assert demo_research.main() == 1
+    assert "offline simulated failure" in capsys.readouterr().err
+    assert demo_research.main(["--debug-api"]) == 1
     assert "offline simulated failure" in capsys.readouterr().err
     forbidden_client.assert_not_called()

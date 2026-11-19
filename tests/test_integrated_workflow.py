@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import httpx
 from langchain_core.messages import HumanMessage
-from langchain_google_genai.chat_models import GoogleRateLimitError
+from langchain_google_genai.chat_models import GoogleAPIError, GoogleRateLimitError
 from pydantic import ValidationError
 import pytest
 
@@ -139,7 +139,7 @@ def _factories(
 
 def _invoke(
     state: DoctorState, mocks: dict[str, tuple[MagicMock, MagicMock]],
-    *, sources: tuple[ResearchSource, ...] = (_source(),),
+    *, sources: tuple[ResearchSource, ...] = (_source(),), debug_api: bool = False,
 ) -> DoctorState:
     return invoke_integrated_graph(
         state, research_sources=sources,
@@ -147,6 +147,7 @@ def _invoke(
         research_client_factory=mocks["research"][0],
         modification_client_factory=mocks["modification"][0],
         evaluation_client_factory=mocks["evaluation"][0],
+        debug_api=debug_api,
     )
 
 
@@ -318,6 +319,38 @@ def test_provider_failures_are_sanitized_and_downstream_guards_apply(
     if stage == "evaluation":
         assert result.best_model_ref == "preexisting-trial.keras"
         assert result.evaluation_decision is None
+
+
+@pytest.mark.parametrize("stage", ["diagnosis", "research", "modification", "evaluation"])
+def test_opt_in_api_diagnostic_identifies_failing_agent_and_server_status(stage: str) -> None:
+    error = GoogleAPIError(
+        code=503,
+        response_json={"status": "UNAVAILABLE", "message": "secret key and private prompt"},
+        response=None,
+    )
+    mocks = _factories(errors={stage: error})
+    result = _invoke(_state(), mocks, debug_api=True)
+    own_error = next(item for item in result.errors if item.startswith(stage.capitalize() + ": "))
+    assert own_error.endswith(
+        f"API diagnostic: agent={stage.capitalize()}; exception=GoogleAPIError; "
+        "http_status=503; category=UNAVAILABLE; retryable=yes"
+    )
+    assert "secret" not in result.model_dump_json()
+    assert "private prompt" not in result.model_dump_json()
+    assert all("API diagnostic" not in item.note for item in result.execution_trace)
+    if stage == "diagnosis":
+        mocks["research"][0].assert_not_called()
+        mocks["modification"][0].assert_not_called()
+
+
+def test_api_diagnostic_is_absent_by_default_for_same_server_error() -> None:
+    error = GoogleAPIError(
+        code=503, response_json={"status": "UNAVAILABLE", "message": "secret"},
+        response=None,
+    )
+    result = _invoke(_state(), _factories(errors={"diagnosis": error}))
+    assert result.errors[0] == "Diagnosis: Gemini service is temporarily unavailable. Try again later."
+    assert "API diagnostic" not in result.model_dump_json()
 
 
 def test_invalid_diagnosis_and_evaluation_responses_keep_verified_state() -> None:
