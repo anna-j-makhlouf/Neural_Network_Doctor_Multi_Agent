@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 
 from neural_network_doctor.agents.evaluation import assess_evaluation
@@ -52,7 +53,13 @@ def synthetic_state() -> DoctorState:
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--debug-validation", action="store_true",
+        help="Show safe schema or claim-rejection reasons if validation fails.",
+    )
+    args = parser.parse_args(argv)
     print("All performance numbers are synthetic; no Keras model was loaded, modified, or trained.")
     state = synthetic_state()
     assessment = assess_evaluation(state)
@@ -76,7 +83,8 @@ def main() -> int:
     print(f"Calling Gemini model {config.model} for qualitative interpretation...")
     try:
         result = invoke_evaluation_graph(
-            state, client_factory=lambda: create_gemini_client(config)
+            state, client_factory=lambda: create_gemini_client(config),
+            debug_validation=args.debug_validation,
         )
     except Exception:
         print("Evaluation demo failed: graph execution error.", file=sys.stderr)

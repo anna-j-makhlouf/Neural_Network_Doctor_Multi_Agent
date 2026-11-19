@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.exceptions import OutputParserException
+from langchain_core.output_parsers import PydanticOutputParser
 from langchain_google_genai.chat_models import (
     GoogleAuthenticationError, GooglePermissionDeniedError, GoogleRateLimitError,
 )
@@ -426,6 +428,53 @@ def test_unsupported_interpretation_is_rejected(change: dict[str, object]) -> No
         validate_evaluation_report({**_report(), **change}, assess_evaluation(_state()))
 
 
+@pytest.mark.parametrize("summary", [
+    "The best measured candidate needs confirmation.",
+    "The observed improvement is not statistically proven.",
+    "No improvement was proven.",
+    "No model was trained or saved.",
+    "The baseline comparison comes from one run.",
+    "Further work may depend on available resources.",
+    "Validation loss was not measured.",
+])
+def test_legitimate_qualitative_caution_is_accepted(summary: str) -> None:
+    assessment = assess_evaluation(_state())
+    report = validate_evaluation_report({**_report(), "summary": summary}, assessment)
+    assert report.summary == summary
+
+
+def test_speculative_or_protocol_wording_does_not_invent_an_observed_outcome() -> None:
+    worse = assess_evaluation(_state(results=((1, 0.6, "worse.keras"),)))
+    report = validate_evaluation_report(
+        {**_report("no_improvement"),
+         "summary": "Another attempt could be better; the protocol was matched."},
+        worse,
+    )
+    assert report.interpretation == "no_improvement"
+
+
+@pytest.mark.parametrize(("change", "rule"), [
+    ({"interpretation": "no_improvement"}, "outcome_label"),
+    ({"summary": "Validation accuracy is 0.99."}, "numeric_claim"),
+    ({"summary": "Validation accuracy around ninety."}, "numeric_claim"),
+    ({"summary": "Experiment two is clearly better."}, "numeric_claim"),
+    ({"summary": "Another candidate is the winner."}, "winner_claim"),
+    ({"summary": "The baseline is the best measured candidate."}, "winner_claim"),
+    ({"summary": "The proposed change was tested."}, "unsupported_claim"),
+    ({"summary": "The model did not change and was saved."}, "unsupported_claim"),
+    ({"summary": "This is proven to work."}, "unsupported_claim"),
+    ({"summary": "It was not proven, but it is guaranteed."}, "unsupported_claim"),
+    ({"summary": "The new model is more efficient."}, "unmeasured_tradeoff"),
+    ({"summary": "The result was worse."}, "outcome_wording"),
+    ({"summary": "Validation loss decreased."}, "metric_scope"),
+])
+def test_validation_error_reports_safe_rule(change: dict[str, object], rule: str) -> None:
+    with pytest.raises(EvaluationValidationError) as caught:
+        validate_evaluation_report({**_report(), **change}, assess_evaluation(_state()))
+    assert caught.value.rule == rule
+    assert caught.value.safe_reason
+
+
 @pytest.mark.parametrize("response", [
     None, {}, {"interpretation": "improvement_observed"},
     {**_report(), "recommended_decision": "retry_forever"},
@@ -546,17 +595,86 @@ def test_missing_credentials_at_client_creation_are_sanitized() -> None:
     assert "private-secret" not in result.errors[-1]
 
 
-@pytest.mark.parametrize("response", [
-    None,
-    {**_report(), "findings": ["Validation accuracy is 0.99."]},
-    {**_report(), "recommended_decision": "invalid"},
+@pytest.mark.parametrize(("response", "category"), [
+    (None, "invalid evaluation schema"),
+    ({**_report(), "findings": ["Validation accuracy is 0.99."]}, "unsupported evaluation claims"),
+    ({**_report(), "recommended_decision": "invalid"}, "invalid evaluation schema"),
 ])
-def test_invalid_model_response_cannot_replace_verified_findings(response: object) -> None:
+def test_invalid_model_response_cannot_replace_verified_findings(
+    response: object, category: str,
+) -> None:
     state = _state(evaluation_findings=["Stale unverified claim"])
     result = invoke_evaluation_graph(state, client_factory=lambda: _client(response))
     assert result.evaluation_findings == list(assess_evaluation(state).findings)
     assert "Stale unverified claim" not in result.evaluation_findings
-    assert "invalid or unsupported" in result.errors[-1]
+    assert category in result.errors[-1]
+
+
+@pytest.mark.parametrize(("change", "rule"), [
+    ({"interpretation": "no_improvement"}, "outcome_label"),
+    ({"summary": "Validation accuracy is 0.99."}, "numeric_claim"),
+    ({"summary": "A different candidate is best."}, "winner_claim"),
+    ({"summary": "The model was trained."}, "unsupported_claim"),
+    ({"summary": "The result was worse."}, "outcome_wording"),
+    ({"summary": "Validation loss decreased."}, "metric_scope"),
+])
+def test_opt_in_debug_names_claim_rule_without_response_text(
+    change: dict[str, object], rule: str,
+) -> None:
+    response = {**_report(), **change, "rationale": "private-key-material"}
+    production = invoke_evaluation_graph(
+        _state(), client_factory=lambda: _client(response)
+    )
+    debug = invoke_evaluation_graph(
+        _state(), client_factory=lambda: _client(response), debug_validation=True
+    )
+    assert "Debug [" not in production.errors[-1]
+    assert f"Debug [{rule}]" in debug.errors[-1]
+    assert "private-key-material" not in debug.errors[-1]
+    assert debug.evaluation_findings == list(assess_evaluation(_state()).findings)
+
+
+def test_schema_debug_reports_field_and_type_without_rejected_values() -> None:
+    response = {**_report(), "findings": ["private-key-material"], "summary": " "}
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: _client(response), debug_validation=True
+    )
+    assert "invalid evaluation schema" in result.errors[-1]
+    assert "schema.string_too_short at summary" in result.errors[-1]
+    assert "private-key-material" not in result.errors[-1]
+
+
+def test_parser_and_structured_output_failures_have_safe_debug_categories() -> None:
+    parsed = invoke_evaluation_graph(
+        _state(), client_factory=lambda: _client(
+            error=OutputParserException("private-key-material")
+        ), debug_validation=True,
+    )
+    assert "Debug [structured_output_parse]" in parsed.errors[-1]
+    assert "private-key-material" not in parsed.errors[-1]
+    structured = invoke_evaluation_graph(
+        _state(), client_factory=lambda: _client(error=ValueError("private-key-material")),
+        debug_validation=True,
+    )
+    assert "Debug [structured_output]" in structured.errors[-1]
+    assert "private-key-material" not in structured.errors[-1]
+
+
+def test_langchain_wrapped_pydantic_error_is_schema_debug() -> None:
+    parser = PydanticOutputParser(pydantic_object=EvaluationReport)
+    with pytest.raises(OutputParserException) as caught:
+        parser.parse(
+            '{"interpretation":"improvement_observed", "findings":[], '
+            '"summary":"private-key-material", "recommended_decision":"continue"}'
+        )
+    assert isinstance(caught.value.__cause__, ValidationError)
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: _client(error=caught.value),
+        debug_validation=True,
+    )
+    assert "invalid evaluation schema" in result.errors[-1]
+    assert "schema.missing at rationale" in result.errors[-1]
+    assert "private-key-material" not in result.errors[-1]
 
 
 def test_installed_gemini_prepares_evaluation_schema_offline() -> None:
@@ -590,7 +708,12 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
     forbidden = MagicMock(side_effect=AssertionError("No live client in tests"))
     monkeypatch.setattr(demo_evaluation, "create_gemini_client", forbidden)
 
-    def success(state: DoctorState, *, client_factory: object) -> DoctorState:
+    called: list[bool] = []
+
+    def success(
+        state: DoctorState, *, client_factory: object, debug_validation: bool,
+    ) -> DoctorState:
+        called.append(debug_validation)
         assert len(state.experiment_history) == 2
         assert state.baseline_protocol == state.experiment_protocol
         return state.with_updates(
@@ -600,20 +723,29 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
         )
 
     monkeypatch.setattr(demo_evaluation, "invoke_evaluation_graph", success)
-    assert demo_evaluation.main() == 0
+    assert demo_evaluation.main([]) == 0
     printed = capsys.readouterr().out
     assert "synthetic" in printed
     assert "difference from baseline +0.07" in printed
     assert "Best measured candidate: experiment_1" in printed
     assert "Remaining attempt budget: 1" in printed
     assert "No neural network was loaded, modified, or trained" in printed
+    assert called == [False]
 
+    def failure(
+        state: DoctorState, *, client_factory: object, debug_validation: bool,
+    ) -> DoctorState:
+        called.append(debug_validation)
+        detail = " Debug [numeric_claim]: Numerical claim was not measured." if debug_validation else ""
+        return state.with_updates(
+            errors=[f"Evaluation: Gemini returned unsupported evaluation claims.{detail}"]
+        )
     monkeypatch.setattr(
-        demo_evaluation, "invoke_evaluation_graph",
-        lambda state, *, client_factory: state.with_updates(
-            errors=["Evaluation: offline simulated failure"]
-        ),
+        demo_evaluation, "invoke_evaluation_graph", failure,
     )
-    assert demo_evaluation.main() == 1
-    assert "offline simulated failure" in capsys.readouterr().err
+    assert demo_evaluation.main([]) == 1
+    assert "Debug [" not in capsys.readouterr().err
+    assert demo_evaluation.main(["--debug-validation"]) == 1
+    assert "Debug [numeric_claim]" in capsys.readouterr().err
+    assert called == [False, False, True]
     forbidden.assert_not_called()

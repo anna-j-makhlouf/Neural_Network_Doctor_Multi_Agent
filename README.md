@@ -323,6 +323,18 @@ budget. Expected output identifies experiment 1 as the best measured candidate
 for the synthetic accuracy example and states that no model was loaded,
 modified, or trained. Automated tests use mocked Gemini responses.
 
+If the live demo rejects a structured response, run it deliberately with
+`.venv/bin/python scripts/demo_evaluation.py --debug-validation`. This makes
+a live Gemini request and prints a safe validation rule and reason without the
+raw response, input values, or credentials. Ordinary runs keep sanitized
+errors. Diagnostics distinguish Pydantic schema failures, parser failures,
+incorrect outcome labels, numeric claims, invented winners, unsupported
+experiment claims, metric scope, and unsupported outcome wording. The wording
+checks allow cautions such as “not statistically proven,” “no model was
+trained,” “best measured candidate needs confirmation,” and a plain statement
+that an unprovided metric was not measured. The exact cause of
+a particular live rejection remains unknown until its safe rule is captured.
+
 ## Shared State (Task 2A)
 
 `DoctorState` in `src/neural_network_doctor/graph/state.py` holds model and

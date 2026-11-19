@@ -93,8 +93,51 @@ def _explanation_failure(
     )
 
 
+_SCHEMA_REASONS = {
+    "missing": "A required field is missing.",
+    "string_too_short": "Required text is empty.",
+    "string_too_long": "Text exceeds the allowed length.",
+    "string_type": "A field is not a string.",
+    "literal_error": "A field has an unsupported label.",
+    "list_type": "Findings must be a list.",
+    "too_long": "The response contains too many findings.",
+    "extra_forbidden": "The response contains an unexpected field.",
+    "model_type": "The response is not a structured report.",
+}
+_SCHEMA_FIELDS = frozenset({
+    "interpretation", "findings", "summary", "recommended_decision", "rationale",
+})
+
+
+def _schema_debug_reason(error: ValidationError) -> str:
+    """Describe a Pydantic rule without echoing rejected values or provider text."""
+    detail = error.errors(include_input=False, include_context=False, include_url=False)[0]
+    location = detail.get("loc", ())
+    path = [
+        str(part) if isinstance(part, int) else part
+        for part in location
+        if isinstance(part, int) or part in _SCHEMA_FIELDS
+    ]
+    field = ".".join(path) if path else "response"
+    raw_code = detail.get("type", "invalid")
+    code = raw_code if raw_code in _SCHEMA_REASONS else "invalid"
+    reason = _SCHEMA_REASONS.get(code, "A field failed schema validation.")
+    return f"schema.{code} at {field}: {reason}"
+
+
+def _validation_failure(
+    state: DoctorState, assessment: EvaluationAssessment,
+    production_message: str, *, debug_validation: bool, rule: str, reason: str,
+) -> dict[str, object]:
+    message = production_message
+    if debug_validation:
+        message = f"{production_message} Debug [{rule}]: {reason}"
+    return _explanation_failure(state, assessment, message)
+
+
 def build_evaluation_graph(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+    *, debug_validation: bool = False,
 ) -> CompiledStateGraph:
     """Compile one evaluation node; only Python compares validation scores."""
 
@@ -136,8 +179,37 @@ def build_evaluation_graph(
             return _explanation_failure(state, assessment, "Gemini request failed. Check the model configuration.")
         except (NotImplementedError, AttributeError):
             return _explanation_failure(state, assessment, "The selected Gemini client does not support structured evaluation output.")
-        except (EvaluationValidationError, ValidationError, OutputParserException, ValueError, TypeError):
-            return _explanation_failure(state, assessment, "Gemini returned invalid or unsupported evaluation claims.")
+        except EvaluationValidationError as error:
+            return _validation_failure(
+                state, assessment, "Gemini returned unsupported evaluation claims.",
+                debug_validation=debug_validation, rule=error.rule,
+                reason=error.safe_reason,
+            )
+        except ValidationError as error:
+            return _validation_failure(
+                state, assessment, "Gemini returned an invalid evaluation schema.",
+                debug_validation=debug_validation, rule="schema",
+                reason=_schema_debug_reason(error),
+            )
+        except OutputParserException as error:
+            cause = error.__cause__ if isinstance(error.__cause__, ValidationError) else error.__context__
+            if isinstance(cause, ValidationError):
+                return _validation_failure(
+                    state, assessment, "Gemini returned an invalid evaluation schema.",
+                    debug_validation=debug_validation, rule="schema",
+                    reason=_schema_debug_reason(cause),
+                )
+            return _validation_failure(
+                state, assessment, "Gemini returned an invalid structured evaluation response.",
+                debug_validation=debug_validation, rule="structured_output_parse",
+                reason="The response could not be parsed as an EvaluationReport.",
+            )
+        except (ValueError, TypeError):
+            return _validation_failure(
+                state, assessment, "Gemini returned an invalid structured evaluation response.",
+                debug_validation=debug_validation, rule="structured_output",
+                reason="Structured output setup or parsing failed.",
+            )
         except Exception:
             return _explanation_failure(state, assessment, "Gemini evaluation failed. Check network and configuration.")
 
@@ -167,6 +239,10 @@ def build_evaluation_graph(
 def invoke_evaluation_graph(
     initial_state: DoctorState,
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+    *, debug_validation: bool = False,
 ) -> DoctorState:
     """Validate both state boundaries around the isolated evaluation graph."""
-    return invoke_doctor_graph(initial_state, build_evaluation_graph(client_factory))
+    return invoke_doctor_graph(
+        initial_state,
+        build_evaluation_graph(client_factory, debug_validation=debug_validation),
+    )

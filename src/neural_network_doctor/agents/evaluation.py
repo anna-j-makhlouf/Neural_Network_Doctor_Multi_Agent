@@ -28,6 +28,11 @@ class EvaluationEvidenceError(ValueError):
 class EvaluationValidationError(ValueError):
     """Gemini interpretation contradicts or exceeds the verified facts."""
 
+    def __init__(self, rule: str, safe_reason: str) -> None:
+        self.rule = rule
+        self.safe_reason = safe_reason
+        super().__init__(safe_reason)
+
 
 @dataclass(frozen=True)
 class Candidate:
@@ -110,7 +115,9 @@ into interpretation exactly. In findings, summary, and rationale, explain
 the verified outcome and its limits in nonnumeric terms. Do not repeat numbers,
 experiment IDs, scores, or claim a different outcome: Python supplies exact
 findings separately. Do not mention unprovided metrics, training results,
-model architecture, citations, saved models, or tested modifications. A single
+model architecture, citations, saved models, or tested modifications. You may
+state that an unprovided metric was not measured, without inferring its trend.
+A single
 run does not establish a statistically reliable improvement. Failed attempts
 have no validation score. Never guarantee future improvement. Return at most
 three brief qualitative findings. Recommend continue or stop cautiously; when
@@ -310,25 +317,40 @@ _NUMBER_WORDS = (
     r"zero|one|two|three|four|five|six|seven|eight|nine|ten|"
     r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand"
 )
-_FORBIDDEN_NUMERIC_OR_SOURCE = re.compile(
-    rf"\d|https?://|\bdoi\s*:|```|`|\b(?:percent|percentage|points?)\b|"
+_NUMERIC_CLAIM = re.compile(
+    rf"\d|\b(?:{_NUMBER_WORDS})\s+(?:percent|percentage|points?)\b|"
     rf"\b(?:experiment|attempt)\s+(?:{_NUMBER_WORDS}|first|second|third)\b|"
-    rf"\b(?:accuracy|loss|score|validation|baseline)\b[^.!?;]{{0,40}}\b(?:{_NUMBER_WORDS})\b|"
-    rf"\b(?:{_NUMBER_WORDS})\b[^.!?;]{{0,20}}\b(?:accuracy|loss|score)\b",
+    rf"\b(?:accuracy|loss|score)\s+(?:was|is|of|at|reached|rose\s+to|"
+    rf"fell\s+to|near|around|about|approximately|roughly)\s+"
+    rf"(?:{_NUMBER_WORDS})\b",
+    re.IGNORECASE,
+)
+_SOURCE_OR_CODE = re.compile(r"https?://|\bdoi\s*:|```|`", re.IGNORECASE)
+_KNOWN_WINNER_PHRASE = re.compile(
+    r"\bbest measured candidate\b(?=\s+(?:needs|requires|may|might|should|warrants)\b)",
     re.IGNORECASE,
 )
 _UNVERIFIED_WINNER = re.compile(r"\b(?:best|winner)\b", re.IGNORECASE)
 _POSITIVE_ASSERTION = re.compile(
-    r"\b(?:improved|outperformed|better|gained|gain)\b", re.IGNORECASE
+    r"\b(?:improved|outperformed|gained)\b|\b(?:is|was|were)\s+better\b",
+    re.IGNORECASE,
 )
 _NEGATIVE_ASSERTION = re.compile(
-    r"\b(?:worse|regressed|deteriorated)\b", re.IGNORECASE
+    r"\b(?:regressed|deteriorated)\b|\b(?:is|was|were)\s+worse\b",
+    re.IGNORECASE,
 )
-_TIE_ASSERTION = re.compile(r"\b(?:tied|matched|equal)\b", re.IGNORECASE)
-_FORBIDDEN_UNVERIFIED = re.compile(
-    r"\b(?:guarantee\w*|definitely|certainly|proven|proved|"
-    r"trained|saved|deployed|modified|applied|tested|implemented|executed|"
-    r"doubled|halved|tripled|"
+_TIE_ASSERTION = re.compile(
+    r"\btied\b|\bmatched\s+(?:the\s+)?(?:baseline|score|result)\b|"
+    r"\b(?:equal|same)\s+(?:score|result)\b",
+    re.IGNORECASE,
+)
+_CLAIM_VERBS = re.compile(
+    r"\b(?:guarantee\w*|proven|proved|trained|saved|deployed|modified|"
+    r"applied|tested|implemented|executed)\b",
+    re.IGNORECASE,
+)
+_UNSUPPORTED_METRIC_OR_CERTAINTY = re.compile(
+    r"\b(?:definitely|certainly|doubled|halved|tripled|"
     r"(?:training|test)\s+(?:accuracy|loss)|auc|precision|recall|f1)\b",
     re.IGNORECASE,
 )
@@ -338,9 +360,67 @@ _FUTURE_GUARANTEE = re.compile(
     re.IGNORECASE,
 )
 _UNMEASURED_TRADEOFF = re.compile(
-    r"\b(?:latency|runtime|speed|memory|resource\w*|compute|cost|efficien\w*)\b",
+    r"\b(?:higher|lower|increased|reduced|decreased|faster|slower|more|less|"
+    r"better|worse|improved)\s+(?:\w+\s+){0,2}"
+    r"(?:latency|runtime|speed|memory|resource\w*|compute|cost|efficien\w*)\b|"
+    r"\b(?:latency|runtime|speed|memory|resource\w*|compute|cost|efficien\w*)"
+    r"\s+(?:is|was|were|has)\s+(?:higher|lower|increased|reduced|decreased|"
+    r"faster|slower|better|worse|improved)\b",
     re.IGNORECASE,
 )
+_DIRECT_NEGATION = re.compile(
+    r"\b(?:not|never)\s+(?:(?:yet|been|statistically|scientifically|"
+    r"independently|actually|currently|previously)\s+){0,3}$",
+    re.IGNORECASE,
+)
+_NO_SUBJECT = re.compile(
+    r"\bno\s+(?:(?:neural|network|keras|candidate|proposed|new|original)\s+)?"
+    r"(?:model|network|experiment|modification|change|result|training|improvement)\s+"
+    r"(?:was|were|is|has\s+been|have\s+been)\s*$",
+    re.IGNORECASE,
+)
+_NEGATED_CHAIN = re.compile(
+    r"\b(?:not|never)\s+(?:yet\s+)?"
+    r"(?:proven|proved|guarantee\w*|trained|saved|deployed|modified|applied|"
+    r"tested|implemented|executed)\s+or\s*$|"
+    r"\bno\s+(?:model|network|experiment|modification|change|result)\s+"
+    r"(?:was|were|is)\s+(?:trained|saved|tested|modified|applied|"
+    r"implemented|executed)\s+or\s*$",
+    re.IGNORECASE,
+)
+
+
+def _has_affirmative_unverified_claim(prose: str) -> bool:
+    """Allow explicit negation of proof or execution while rejecting positive claims."""
+    for match in _CLAIM_VERBS.finditer(prose):
+        context = re.split(
+            r"[.!?;,]|\b(?:but|however)\b", prose[:match.start()], flags=re.IGNORECASE
+        )[-1]
+        if (
+            _DIRECT_NEGATION.search(context)
+            or _NO_SUBJECT.search(context)
+            or _NEGATED_CHAIN.search(context)
+        ):
+            continue
+        return True
+    return False
+
+
+def _claims_unprovided_metric(parts: list[str], wrong_metric: str) -> bool:
+    """Allow a plain absence statement, never a trend or value for that metric."""
+    name = rf"(?:validation\s+)?{wrong_metric}"
+    absent = re.compile(
+        rf"(?:no\s+{name}\s+(?:was|is)\s+(?:measured|supplied|recorded)|"
+        rf"(?:the\s+)?{name}\s+(?:was|is)\s+not\s+"
+        rf"(?:measured|supplied|recorded|available)|"
+        rf"no\s+{name}\s+is\s+available)\.?",
+        re.IGNORECASE,
+    )
+    for part in parts:
+        if re.search(rf"\b{wrong_metric}\b", part, re.IGNORECASE):
+            if not absent.fullmatch(part.strip()):
+                return True
+    return False
 
 
 def validate_evaluation_report(
@@ -351,25 +431,48 @@ def validate_evaluation_report(
         report.model_dump(mode="python") if isinstance(report, EvaluationReport) else report
     )
     if validated.interpretation != assessment.interpretation:
-        raise EvaluationValidationError("Interpretation conflicts with the verified outcomes.")
+        raise EvaluationValidationError(
+            "outcome_label", "Interpretation conflicts with the verified outcomes."
+        )
     prose = " ".join([*validated.findings, validated.summary, validated.rationale])
-    if _FORBIDDEN_NUMERIC_OR_SOURCE.search(prose):
-        raise EvaluationValidationError("Interpretation contains a number, reference, or code.")
+    if _NUMERIC_CLAIM.search(prose):
+        raise EvaluationValidationError(
+            "numeric_claim", "Interpretation contains a numerical claim or experiment identifier."
+        )
+    if _SOURCE_OR_CODE.search(prose):
+        raise EvaluationValidationError(
+            "source_or_code", "Interpretation contains a reference or code fragment."
+        )
+    if _UNVERIFIED_WINNER.search(_KNOWN_WINNER_PHRASE.sub("", prose)):
+        raise EvaluationValidationError(
+            "winner_claim", "Interpretation names a winner outside the Python result."
+        )
     if (
-        _UNVERIFIED_WINNER.search(prose)
-        or _FORBIDDEN_UNVERIFIED.search(prose)
+        _has_affirmative_unverified_claim(prose)
+        or _UNSUPPORTED_METRIC_OR_CERTAINTY.search(prose)
         or _FUTURE_GUARANTEE.search(prose)
-        or _UNMEASURED_TRADEOFF.search(prose)
     ):
-        raise EvaluationValidationError("Interpretation makes an unverified result claim.")
+        raise EvaluationValidationError(
+            "unsupported_claim", "Interpretation makes an unverified experiment or guarantee claim."
+        )
+    if _UNMEASURED_TRADEOFF.search(prose):
+        raise EvaluationValidationError(
+            "unmeasured_tradeoff", "Interpretation asserts a tradeoff without a supplied measurement."
+        )
     outcomes = {item.outcome for item in assessment.comparisons}
     if (
         ("improved" not in outcomes and _POSITIVE_ASSERTION.search(prose))
         or ("worse" not in outcomes and _NEGATIVE_ASSERTION.search(prose))
         or ("tied" not in outcomes and _TIE_ASSERTION.search(prose))
     ):
-        raise EvaluationValidationError("Interpretation describes an outcome absent from the verified results.")
+        raise EvaluationValidationError(
+            "outcome_wording", "Interpretation describes an outcome absent from the verified results."
+        )
     wrong_metric = "loss" if assessment.objective.metric_name == "validation_accuracy" else "accuracy"
-    if re.search(rf"\b{wrong_metric}\b", prose, re.IGNORECASE):
-        raise EvaluationValidationError("Interpretation mentions a metric not supplied for comparison.")
+    if _claims_unprovided_metric(
+        [*validated.findings, validated.summary, validated.rationale], wrong_metric
+    ):
+        raise EvaluationValidationError(
+            "metric_scope", "Interpretation mentions a metric not supplied for comparison."
+        )
     return validated
