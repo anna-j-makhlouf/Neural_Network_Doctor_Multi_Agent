@@ -12,8 +12,12 @@ import re
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from neural_network_doctor.agents.research import (
+    MAX_DIAGNOSIS_EVIDENCE_CHARS, MAX_DIAGNOSIS_FINDINGS,
+    MAX_DIAGNOSIS_ISSUE_CHARS, MAX_DIAGNOSIS_SUMMARY_CHARS,
+)
 from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState, NonEmptyStr
 
 
@@ -36,16 +40,29 @@ details, hyperparameter causes, experiments, or improvements. If an architecture
 detail is unprovided, describe it as unknown rather than absent. Acknowledge
 contradictory or insufficient evidence. Do not propose arbitrary modifications.
 Return a concise DiagnosisReport with findings, each with issue, evidence, certainty,
-and a summary. Every finding must cite specific supplied evidence. An empty findings
-list is acceptable when evidence does not support a diagnosis."""
+and a summary. Supply the findings field even when it is an empty list. Return
+at most five findings; each issue must be at most 300 characters, each evidence
+text at most 1200 characters, and the summary at most 1500 characters. Every
+finding must cite specific supplied evidence. An empty findings list is
+acceptable when evidence does not support a diagnosis."""
 
 
 class DiagnosisReport(BaseModel):
     """The only structured result accepted from the diagnosis model."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    findings: list[DiagnosisFinding] = Field(default_factory=list)
-    summary: NonEmptyStr
+    findings: list[DiagnosisFinding] = Field(max_length=MAX_DIAGNOSIS_FINDINGS)
+    summary: NonEmptyStr = Field(max_length=MAX_DIAGNOSIS_SUMMARY_CHARS)
+
+    @field_validator("findings")
+    @classmethod
+    def check_downstream_limits(cls, findings: list[DiagnosisFinding]) -> list[DiagnosisFinding]:
+        for finding in findings:
+            if len(finding.issue) > MAX_DIAGNOSIS_ISSUE_CHARS:
+                raise ValueError("Diagnosis issue exceeds the Research input limit")
+            if len(finding.evidence) > MAX_DIAGNOSIS_EVIDENCE_CHARS:
+                raise ValueError("Diagnosis evidence exceeds the Research input limit")
+        return findings
 
 
 class DiagnosisValidationError(ValueError):

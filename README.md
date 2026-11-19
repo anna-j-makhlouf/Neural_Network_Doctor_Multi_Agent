@@ -70,7 +70,8 @@ Compares experiment results and determines whether to continue.
 Task 1, Tasks 2A–2D, the Task 3 Gemini integration, the isolated Task 4–7
 Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
 four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
-research retrieval, and Task 11 read-only LangChain tool calling are implemented.
+research retrieval, Task 11 read-only LangChain tool calling, and Task 12
+structured-output consolidation are implemented.
 The repository provides a validated
 Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
@@ -78,6 +79,68 @@ graph.
 
 Model modification, training,
 real model evaluation, conditional routing, and memory remain planned.
+
+## Structured Output Contracts (Task 12)
+
+Task 12 consolidates the Pydantic schemas and scientific validators developed
+in Tasks 4–8. Each Gemini agent uses `with_structured_output(ReportSchema,
+method="json_schema")`. The report must first pass its strict Pydantic schema
+and then its agent-specific evidence checks before its contents enter
+`DoctorState`. Unknown fields, missing required fields, wrong types, and invalid
+labels are rejected. Rejected output yields a sanitized stage error; it does
+not become downstream evidence. The existing Task 11 tool-call trace stays
+separate from the final structured Research report.
+
+| Report | Required fields | Accepted state output |
+| --- | --- | --- |
+| `DiagnosisReport` | `findings` (issue, evidence, suspected/confirmed certainty), `summary` | Validated diagnosis findings and summary |
+| `ResearchReport` | `recommendations` (supplied source ID, related issue, recommendation, exact supporting quote, rationale), `summary` | Source-attributed `ResearchEvidence` and summary |
+| `ModificationReport` | `proposals` (kind, parameters, rationale, research evidence index), `summary` | Validated `ModificationProposal` objects and summary |
+| `EvaluationReport` | `interpretation`, `findings`, `summary`, `recommended_decision`, `rationale` | Qualitative findings and a budget-checked decision |
+
+An empty list is allowed where evidence cannot support findings,
+recommendations, or proposals. Diagnosis output is bounded to five findings,
+300 characters per issue, 1,200 per evidence text, and a 1,500 character
+summary. These limits match Research's existing input limits. Research output
+is bounded to three recommendations, a 1,000 character summary, and a 2,400
+character composed evidence recommendation, matching Modification's existing
+input limits. Oversized content is rejected explicitly; it is not silently
+truncated.
+Each Diagnosis finding requires issue and evidence text; its certainty defaults
+to the conservative `suspected` label if omitted. The prompt asks Gemini to
+supply the label explicitly.
+
+Modification supports `learning_rate` (`value` > 0 and <= 0.1), `dropout`
+(`rate` > 0 and < 0.7), `l2` (`factor` > 0 and <= 0.1), `layer_width`
+(`target_layer_index` >= 0 and `units` 4–512 on a declared hidden Dense
+layer), and `early_stopping` (`monitor` is `val_loss` or `val_accuracy`,
+`patience` 1–10, and a Boolean `restore_best_weights`). Parameter schemas
+reject extra keys, Boolean substitutes for numbers, NaN, and infinity. A
+proposal must cite an existing research evidence index that supports its kind.
+It is a proposal only: Task 13 can consume these checked
+`ModificationProposal` objects, but must still validate them at the execution
+boundary before modifying a model.
+
+Python owns measurements, experiment comparisons, outcomes, best-model
+selection, and the attempt budget. The Evaluation report supplies only bounded
+qualitative interpretation; contradictions are rejected, and the exhausted
+budget always forces `stop`. A valid output format alone does not establish
+scientific support: Diagnosis checks observed metrics and source attribution,
+Research checks supplied source IDs and exact quotations, and Modification
+checks grounding and safe parameters. These checks are deliberately narrower
+than a general natural-language fact checker.
+
+Run the fully offline contract demonstration with synthetic, pre-existing
+experiment records:
+
+```bash
+.venv/bin/python scripts/demo_structured_outputs.py
+```
+
+Expected output includes one valid report per agent, a rejected malformed
+Diagnosis report, a rejected schema-valid fabricated metric claim, and a
+successful `DoctorState` JSON round trip. No Gemini request or model training
+occurs.
 
 ## Diagnosis Agent (Task 4)
 

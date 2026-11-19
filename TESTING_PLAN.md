@@ -315,13 +315,28 @@ automatically.
 ### Task 12: Structured Output
 
 Test:
-- Valid Pydantic output.
-- Invalid fields.
-- Missing required values.
-- Unsupported modification types.
+- All four existing reports: required fields, strict types and labels, extra
+  field rejection, nested records, JSON round trips, and explicit empty lists.
+- Diagnosis and Research output limits against the next agent's input limits;
+  oversize output is rejected without silent truncation.
+- Pydantic-valid but unsupported diagnosis measurements, Research source IDs
+  and exact quotes, Modification grounding, and Evaluation outcome claims.
+- Five supported modification kinds with exact future-engine parameter types;
+  reject unsupported kinds, extra keys, Boolean numeric values, NaN, infinity,
+  out-of-range values, unsupported layers, and invalid evidence indices.
+- Integrated graph failures: invalid Diagnosis cannot reach Research, invalid
+  Research cannot reach Modification, and invalid Modification cannot become
+  a proposal. Evaluation preserves Python-verified scores, history, and best
+  model; the attempt budget overrides Gemini's continue recommendation.
+- Existing manual-source Research, automatic RAG, Task 11 tool-message
+  integrity, and Evaluation's opt-in bounded correction continue to pass.
 
 Expected result:
-Correct schema validation and useful error handling.
+Strict Pydantic and scientific validation, sanitized stage errors, and no
+untrusted downstream evidence. Run `.venv/bin/python -m pytest tests/ -q` and
+`.venv/bin/python scripts/demo_structured_outputs.py`; the demonstration uses
+synthetic records and scripted responses only. Task 13 must revalidate accepted
+`ModificationProposal` objects before applying real Keras changes.
 
 ---
 

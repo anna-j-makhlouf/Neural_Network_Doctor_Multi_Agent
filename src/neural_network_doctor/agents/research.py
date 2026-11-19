@@ -18,6 +18,8 @@ MAX_DIAGNOSIS_FINDINGS = 5
 MAX_DIAGNOSIS_ISSUE_CHARS = 300
 MAX_DIAGNOSIS_EVIDENCE_CHARS = 1200
 MAX_DIAGNOSIS_SUMMARY_CHARS = 1500
+MAX_RESEARCH_EVIDENCE_CHARS = 2400
+MAX_RESEARCH_SUMMARY_CHARS = 1000
 _SOURCE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
 _UNTRUSTED_INSTRUCTION = re.compile(
     r"\bignore (?:all |any )?(?:previous|prior|system) instructions\b|"
@@ -82,7 +84,7 @@ class ResearchRecommendation(_ResearchRecord):
 
 class ResearchReport(_ResearchRecord):
     recommendations: list[ResearchRecommendation] = Field(max_length=3)
-    summary: NonEmptyStr
+    summary: NonEmptyStr = Field(max_length=MAX_RESEARCH_SUMMARY_CHARS)
 
 
 class ResearchValidationError(ValueError):
@@ -207,6 +209,8 @@ def validate_research_report(
                 f"Rationale: {item.supporting_rationale}"
             ),
         )
+        if len(result.recommendation) > MAX_RESEARCH_EVIDENCE_CHARS:
+            raise ResearchValidationError("Research recommendation exceeds the Modification input limit")
         if result not in results:
             results.append(result)
     if _NEW_REFERENCE.search(validated.summary) or _UNSUPPORTED_CLAIM.search(validated.summary):

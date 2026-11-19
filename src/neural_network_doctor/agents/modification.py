@@ -15,6 +15,7 @@ from pydantic import (
 from neural_network_doctor.agents.research import (
     MAX_DIAGNOSIS_EVIDENCE_CHARS, MAX_DIAGNOSIS_FINDINGS,
     MAX_DIAGNOSIS_ISSUE_CHARS, MAX_DIAGNOSIS_SUMMARY_CHARS,
+    MAX_RESEARCH_EVIDENCE_CHARS, MAX_RESEARCH_SUMMARY_CHARS,
 )
 from neural_network_doctor.graph.state import DoctorState, ModificationProposal, NonEmptyStr
 
@@ -23,9 +24,8 @@ ModificationKind = Literal[
     "learning_rate", "dropout", "l2", "layer_width", "early_stopping"
 ]
 MAX_RESEARCH_RECOMMENDATIONS = 3
-MAX_RESEARCH_RECOMMENDATION_CHARS = 2400
+MAX_RESEARCH_RECOMMENDATION_CHARS = MAX_RESEARCH_EVIDENCE_CHARS
 MAX_SOURCE_REFERENCE_CHARS = 800
-MAX_RESEARCH_SUMMARY_CHARS = 1000
 MAX_ARCHITECTURE_SUMMARY_CHARS = 1500
 MAX_OBJECTIVE_DESCRIPTION_CHARS = 500
 
