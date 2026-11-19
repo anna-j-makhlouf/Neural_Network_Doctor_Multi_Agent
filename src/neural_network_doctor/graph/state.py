@@ -111,7 +111,7 @@ class FailedExperiment(_StateRecord):
 
 
 class ExecutionTrace(_StateRecord):
-    """One placeholder node execution; the list is replaced on each update."""
+    """One workflow node outcome; the list is replaced on each update."""
 
     node: Literal["inspection", "diagnosis", "research", "modification", "evaluation"]
     received_stage: NonEmptyStr

@@ -135,11 +135,11 @@ def _validation_failure(
     return _explanation_failure(state, assessment, message)
 
 
-def build_evaluation_graph(
+def make_evaluation_node(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *, debug_validation: bool = False,
-) -> CompiledStateGraph:
-    """Compile one evaluation node; only Python compares validation scores."""
+) -> Callable[[DoctorState], dict[str, object]]:
+    """Create the validated evaluation node for either workflow."""
 
     def evaluation_node(state: DoctorState) -> dict[str, object]:
         if state.optimization_objective is None:
@@ -229,8 +229,19 @@ def build_evaluation_graph(
             **_best_fields(assessment),
         )
 
+    return evaluation_node
+
+
+def build_evaluation_graph(
+    client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+    *, debug_validation: bool = False,
+) -> CompiledStateGraph:
+    """Compile one evaluation node; only Python compares validation scores."""
     builder = StateGraph(DoctorState)
-    builder.add_node("evaluation_agent", evaluation_node)
+    builder.add_node(
+        "evaluation_agent",
+        make_evaluation_node(client_factory, debug_validation=debug_validation),
+    )
     builder.add_edge(START, "evaluation_agent")
     builder.add_edge("evaluation_agent", END)
     return builder.compile()

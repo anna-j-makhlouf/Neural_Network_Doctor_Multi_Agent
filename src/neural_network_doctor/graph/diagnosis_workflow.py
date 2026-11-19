@@ -97,12 +97,12 @@ def _validation_failure(
     return _failure(state, message)
 
 
-def build_diagnosis_graph(
+def make_diagnosis_node(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *,
     debug_validation: bool = False,
-) -> CompiledStateGraph:
-    """Compile one diagnosis node; create Gemini only if measurements exist."""
+) -> Callable[[DoctorState], dict[str, object]]:
+    """Create a diagnosis node; create Gemini only if measurements exist."""
 
     def diagnosis_node(state: DoctorState) -> dict[str, object]:
         evidence = build_diagnosis_evidence(state)
@@ -184,8 +184,20 @@ def build_diagnosis_graph(
             errors=_other_errors(state),
         )
 
+    return diagnosis_node
+
+
+def build_diagnosis_graph(
+    client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+    *,
+    debug_validation: bool = False,
+) -> CompiledStateGraph:
+    """Compile the isolated diagnosis workflow."""
     builder = StateGraph(DoctorState)
-    builder.add_node("diagnosis_agent", diagnosis_node)
+    builder.add_node(
+        "diagnosis_agent",
+        make_diagnosis_node(client_factory, debug_validation=debug_validation),
+    )
     builder.add_edge(START, "diagnosis_agent")
     builder.add_edge("diagnosis_agent", END)
     return builder.compile()

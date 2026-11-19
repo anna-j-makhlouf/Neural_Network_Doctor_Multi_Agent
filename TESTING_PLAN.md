@@ -188,13 +188,34 @@ the demo numbers are synthetic.
 ### Task 8: Agent Integration
 
 Test:
-- All agents execute in the correct order.
-- State passes between agents.
-- Required outputs are available.
-- Missing information is handled.
+- The fixed `Diagnosis -> Research -> Modification -> Evaluation` LangGraph
+  sequence uses each existing validated agent node, with one independent
+  mocked Gemini client per eligible agent.
+- Real diagnosis findings reach Research; validated source-attributed Research
+  evidence reaches Modification; evidence indexes and source references remain
+  intact. Caller-supplied `ResearchSource` records pass the Task 5 checks.
+- Compatible caller-supplied baseline and **pre-existing** experiment history
+  reach Evaluation. Python retains score comparisons, best-model selection,
+  protocol checks, and the attempt limit. A proposal never becomes a result,
+  model reference, or incremented attempt.
+- Missing diagnosis, no supplied sources, invalid recommendations or proposals,
+  absent/incompatible experiment measurements, and provider or schema failures
+  skip dependent Gemini calls safely and clear stale stage output.
+- Trace entries accurately mark executed, skipped, and failed stages; unrelated
+  errors, experiment records, Pydantic serialization, and LangGraph message
+  reducer behavior remain sound. Isolated workflows and the Task 2 placeholder
+  graph still pass their tests.
+- The offline demo runs both a complete four-mock scenario and a no-history
+  scenario where Evaluation makes no mock call. It labels all metrics and
+  model references as synthetic and research excerpts as manually supplied.
 
 Expected result:
-Successful multi-agent workflow.
+Successful, bounded multi-agent workflow without a training engine, RAG, or
+live calls. Run `.venv/bin/python -m pytest tests/ -v`,
+`.venv/bin/python scripts/demo_integrated.py`,
+`.venv/bin/python scripts/demo_graph.py`, and
+`.venv/bin/python scripts/verify_setup.py`. Task 8 provides no integrated
+live-demo mode; the isolated agent demos remain deliberate live checks.
 
 ---
 

@@ -52,10 +52,10 @@ def _failure(state: DoctorState, message: str) -> dict[str, object]:
     )
 
 
-def build_modification_graph(
+def make_modification_node(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
-) -> CompiledStateGraph:
-    """Compile one proposal node; never mutate a Keras model or experiment log."""
+) -> Callable[[DoctorState], dict[str, object]]:
+    """Create the validated proposal node for either workflow."""
 
     def modification_node(state: DoctorState) -> dict[str, object]:
         if not state.diagnosis_findings or not state.research_evidence:
@@ -104,8 +104,15 @@ def build_modification_graph(
             warnings=_other_warnings(state), errors=_other_errors(state),
         )
 
+    return modification_node
+
+
+def build_modification_graph(
+    client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+) -> CompiledStateGraph:
+    """Compile one proposal node; never mutate a Keras model or experiment log."""
     builder = StateGraph(DoctorState)
-    builder.add_node("modification_agent", modification_node)
+    builder.add_node("modification_agent", make_modification_node(client_factory))
     builder.add_edge(START, "modification_agent")
     builder.add_edge("modification_agent", END)
     return builder.compile()

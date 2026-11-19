@@ -67,11 +67,12 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-Task 1, Tasks 2A–2D, the Task 3 Gemini integration, and the isolated Task 4–7
-Diagnosis, Research, Modification, and Evaluation Agents are implemented. The
-repository provides a validated Pydantic state, deterministic LangGraph
-demonstration, Keras metric normalizers, experiment safety interfaces, and a
-separate Gemini demonstration graph.
+Task 1, Tasks 2A–2D, the Task 3 Gemini integration, the isolated Task 4–7
+Diagnosis, Research, Modification, and Evaluation Agents, and the Task 8
+four-agent workflow are implemented. The repository provides a validated
+Pydantic state, deterministic LangGraph demonstration, Keras metric
+normalizers, experiment safety interfaces, and a separate Gemini demonstration
+graph.
 
 Real neural-network inspection, RAG, model modification, training,
 real model evaluation, conditional routing, and memory remain planned.
@@ -334,6 +335,56 @@ checks allow cautions such as “not statistically proven,” “no model was
 trained,” “best measured candidate needs confirmation,” and a plain statement
 that an unprovided metric was not measured. The exact cause of
 a particular live rejection remains unknown until its safe rule is captured.
+
+## Integrated Four-Agent Workflow (Task 8)
+
+`src/neural_network_doctor/graph/integrated_workflow.py` connects the existing
+validated agent nodes in one fixed LangGraph sequence:
+
+```text
+START -> Diagnosis -> Research -> Modification -> Evaluation -> END
+```
+
+Each node receives the updated `DoctorState` from its predecessor. Diagnosis
+findings and summary feed Research; Research's source-attributed evidence and
+summary feed Modification. Validated proposals remain proposals. Evaluation
+reads only baseline metrics and independently recorded, comparable experiment
+history for numerical comparison. It never treats a new proposal as a trained
+model, increments an attempt counter for a proposal, or invents a result.
+The caller supplies `ResearchSource` records to the graph factory or invoke
+function. They are checked by the existing Task 5 validation and are described
+as supplied excerpts; Task 8 performs no vector retrieval. Each agent also
+accepts its own optional Gemini client factory, allowing fully independent
+offline mocks or deliberate use of the configured client.
+
+The graph retains the existing agents' schema and evidence checks, sanitized
+provider errors, and deterministic Python evaluation. A stage without required
+input is skipped safely, and failures do not authorize downstream agents to
+invent missing findings, citations, or proposals. `execution_trace` records
+the four stage outcomes with compact `executed:`, `skipped:`, or `failed:`
+notes. Evaluation skips Gemini if no compatible completed measurements exist;
+with attempts remaining it leaves the decision unset. Existing unrelated
+errors and supplied experiment records stay in the shared state. The trace
+retains its latest 24 entries. The original
+Task 2 placeholder graph and isolated agent demonstrations remain available.
+
+Run the **offline** demonstration, which requires no API key and makes no live
+Gemini requests:
+
+```bash
+.venv/bin/python scripts/demo_integrated.py
+```
+
+It runs a complete mocked chain with caller-supplied, synthetic **pre-existing**
+baseline and experiment records, then a second chain with no experiment
+history. The records are independent of the dropout proposal generated during
+that invocation. The demo labels manually supplied research excerpts, prints
+the execution trace and mock call counts, and verifies that Evaluation makes
+no Gemini call in the second scenario. It does not load, modify, or train a
+neural network. There is no integrated live-demo mode in Task 8; the isolated
+agent demos remain the explicit live checks. Task 15's conditional routing and
+Task 16's autonomous experiment loop still require real model tools and
+measured results from later tasks.
 
 ## Shared State (Task 2A)
 

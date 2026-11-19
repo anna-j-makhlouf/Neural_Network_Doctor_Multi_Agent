@@ -56,11 +56,11 @@ def _failure(state: DoctorState, message: str) -> dict[str, object]:
     )
 
 
-def build_research_graph(
+def make_research_node(
     sources: Sequence[ResearchSource] = (),
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
-) -> CompiledStateGraph:
-    """Compile one node with a caller-supplied, validated source collection."""
+) -> Callable[[DoctorState], dict[str, object]]:
+    """Create a research node with a validated source collection."""
     supplied = validate_sources(sources)
 
     def research_node(state: DoctorState) -> dict[str, object]:
@@ -110,8 +110,16 @@ def build_research_graph(
             warnings=_other_warnings(state), errors=_other_errors(state),
         )
 
+    return research_node
+
+
+def build_research_graph(
+    sources: Sequence[ResearchSource] = (),
+    client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+) -> CompiledStateGraph:
+    """Compile the isolated research workflow."""
     builder = StateGraph(DoctorState)
-    builder.add_node("research_agent", research_node)
+    builder.add_node("research_agent", make_research_node(sources, client_factory))
     builder.add_edge(START, "research_agent")
     builder.add_edge("research_agent", END)
     return builder.compile()
