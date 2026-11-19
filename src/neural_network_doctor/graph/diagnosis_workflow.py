@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import httpx
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_google_genai.chat_models import (
     ChatGoogleGenerativeAIError,
@@ -59,8 +60,47 @@ def _failure(state: DoctorState, message: str) -> dict[str, object]:
     )
 
 
+_SCHEMA_REASONS = {
+    "missing": "A required field is missing.",
+    "string_too_short": "Required text is empty.",
+    "string_type": "A field is not a string.",
+    "literal_error": "A field has an unsupported label.",
+    "list_type": "Findings must be a list.",
+    "extra_forbidden": "The response contains an unexpected field.",
+}
+_SCHEMA_FIELDS = frozenset({"findings", "summary", "issue", "evidence", "certainty"})
+
+
+def _schema_debug_reason(error: ValidationError) -> str:
+    """Describe the first Pydantic error without echoing input or provider text."""
+    detail = error.errors(include_input=False, include_context=False, include_url=False)[0]
+    location = detail.get("loc", ())
+    path = [
+        str(part) if isinstance(part, int) else part
+        for part in location
+        if isinstance(part, int) or part in _SCHEMA_FIELDS
+    ]
+    field = ".".join(path) if path else "response"
+    raw_code = detail.get("type", "invalid")
+    code = raw_code if raw_code in _SCHEMA_REASONS else "invalid"
+    reason = _SCHEMA_REASONS.get(code, "A field failed schema validation.")
+    return f"schema.{code} at {field}: {reason}"
+
+
+def _validation_failure(
+    state: DoctorState, production_message: str, *,
+    debug_validation: bool, rule: str, reason: str,
+) -> dict[str, object]:
+    message = production_message
+    if debug_validation:
+        message = f"{production_message} Debug [{rule}]: {reason}"
+    return _failure(state, message)
+
+
 def build_diagnosis_graph(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+    *,
+    debug_validation: bool = False,
 ) -> CompiledStateGraph:
     """Compile one diagnosis node; create Gemini only if measurements exist."""
 
@@ -99,8 +139,36 @@ def build_diagnosis_graph(
             return _failure(state, "Gemini request failed. Check the model configuration.")
         except (NotImplementedError, AttributeError):
             return _failure(state, "The selected Gemini client does not support structured diagnosis output.")
-        except (ValidationError, DiagnosisValidationError, ValueError, TypeError):
-            return _failure(state, "Gemini returned invalid or unsupported diagnosis claims.")
+        except DiagnosisValidationError as error:
+            return _validation_failure(
+                state, "Gemini returned an unsupported diagnosis claim.",
+                debug_validation=debug_validation, rule=error.rule,
+                reason=error.safe_reason,
+            )
+        except ValidationError as error:
+            return _validation_failure(
+                state, "Gemini returned an invalid diagnosis schema.",
+                debug_validation=debug_validation, rule="schema",
+                reason=_schema_debug_reason(error),
+            )
+        except OutputParserException as error:
+            if isinstance(error.__cause__, ValidationError):
+                return _validation_failure(
+                    state, "Gemini returned an invalid diagnosis schema.",
+                    debug_validation=debug_validation, rule="schema",
+                    reason=_schema_debug_reason(error.__cause__),
+                )
+            return _validation_failure(
+                state, "Gemini returned an invalid structured diagnosis response.",
+                debug_validation=debug_validation, rule="structured_output_parse",
+                reason="The response could not be parsed as a DiagnosisReport.",
+            )
+        except (ValueError, TypeError):
+            return _validation_failure(
+                state, "Gemini returned an invalid structured diagnosis response.",
+                debug_validation=debug_validation, rule="structured_output",
+                reason="Structured output setup or parsing failed.",
+            )
         except Exception:
             return _failure(state, "Gemini diagnosis failed. Check network and configuration.")
 
@@ -126,6 +194,11 @@ def build_diagnosis_graph(
 def invoke_diagnosis_graph(
     initial_state: DoctorState,
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
+    *,
+    debug_validation: bool = False,
 ) -> DoctorState:
     """Validate graph input and final partial update."""
-    return invoke_doctor_graph(initial_state, build_diagnosis_graph(client_factory))
+    return invoke_doctor_graph(
+        initial_state,
+        build_diagnosis_graph(client_factory, debug_validation=debug_validation),
+    )

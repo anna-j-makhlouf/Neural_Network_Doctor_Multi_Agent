@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState, NonEmptyStr
 
@@ -32,7 +32,8 @@ does not establish overfitting or underfitting; chance level, class balance, and
 difficulty may be unknown. Distinguish observable symptoms from possible causes.
 Mark an issue confirmed only when it directly describes a supplied or computed fact;
 mark causal interpretations suspected. Never invent measurements, architecture
-details, hyperparameter causes, experiments, or improvements. Acknowledge
+details, hyperparameter causes, experiments, or improvements. If an architecture
+detail is unprovided, describe it as unknown rather than absent. Acknowledge
 contradictory or insufficient evidence. Do not propose arbitrary modifications.
 Return a concise DiagnosisReport with findings, each with issue, evidence, certainty,
 and a summary. Every finding must cite specific supplied evidence. An empty findings
@@ -48,7 +49,16 @@ class DiagnosisReport(BaseModel):
 
 
 class DiagnosisValidationError(ValueError):
-    """A structurally valid response made an obviously unsupported claim."""
+    """A structurally valid response made an unsupported claim.
+
+    The rule and reason are fixed application text, safe to display in an
+    explicitly requested debugging mode. The rejected model text is excluded.
+    """
+
+    def __init__(self, rule: str, reason: str) -> None:
+        self.rule = rule
+        self.safe_reason = reason
+        super().__init__(reason)
 
 
 MAX_HISTORY_VALUES = 24
@@ -187,8 +197,14 @@ def has_diagnostic_measurements(evidence: dict[str, object]) -> bool:
     )
 
 
-_NUMBER_PATTERN = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?%?"
+_NUMBER_PATTERN = (
+    r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+    r"(?:\s*%|\s+(?:percent(?:age)?(?:\s+points?)?|pp))?"
+)
 _NUMBERS = re.compile(rf"(?<![\w.]){_NUMBER_PATTERN}(?!\w|\.\d)")
+_PERCENT_WORDS = re.compile(
+    r"\s+(?:percent(?:age)?(?:\s+points?)?|pp)\Z", re.IGNORECASE
+)
 _NONFINITE_CLAIM = re.compile(r"\b(?:nan|inf|infinity)\b", re.IGNORECASE)
 _ARCHITECTURE_TERMS = {
     "convolutional": ("convolutional", "conv", "conv1d", "conv2d", "cnn"),
@@ -234,17 +250,26 @@ def _count_value(raw: str) -> int:
     return int(raw) if raw.isdigit() else _COUNT_WORDS[raw.lower()]
 
 
+def _number_parts(raw: str) -> tuple[str, bool]:
+    stripped = raw.strip()
+    if stripped.endswith("%"):
+        return stripped[:-1].strip(), True
+    match = _PERCENT_WORDS.search(stripped)
+    return (stripped[:match.start()], True) if match else (stripped, False)
+
+
 def _numeric_value(raw: str) -> float:
-    return float(raw.rstrip("%")) / (100 if raw.endswith("%") else 1)
+    numeric, percent = _number_parts(raw)
+    return float(numeric) / (100 if percent else 1)
 
 
 def _claim_tolerance(raw: str) -> float:
     """Allow at most half of the last displayed digit, capped at 0.0005."""
-    numeric = raw.rstrip("%")
+    numeric, percent = _number_parts(raw)
     mantissa, separator, exponent = numeric.lower().partition("e")
     decimal_places = len(mantissa.partition(".")[2])
     scale = 10 ** (int(exponent) if separator else 0)
-    if raw.endswith("%"):
+    if percent:
         scale /= 100
     return min(0.0005, 0.5 * scale * 10 ** (-decimal_places))
 
@@ -271,8 +296,32 @@ def _matching_sources(
         return [source]
     candidates = [key for key, metrics in values.items() if name in metrics]
     if len(candidates) > 1:
-        raise DiagnosisValidationError(f"Diagnosis must identify the source of {name}.")
+        raise DiagnosisValidationError(
+            "source_attribution", f"Diagnosis must identify the source of {name}."
+        )
     return candidates
+
+
+def _explicitly_unknown_architecture(
+    content: str, alias: str, start: int, end: int
+) -> bool:
+    """Recognize a narrow statement that a component was not specified."""
+    term = rf"\b{re.escape(alias)}\b"
+    patterns = (
+        rf"{term}(?:\s+\w+){{0,2}}\s+(?:is|was|are|were)\s+"
+        r"(?:not\s+(?:specified|provided|reported|documented)|unknown|unspecified)",
+        rf"\bno\s+{term}(?:\s+\w+){{0,2}}\s+(?:(?:is|was|are|were)\s+)?"
+        r"(?:specified|provided|reported|documented)",
+        rf"\b(?:unknown|unclear)\s+(?:whether|if)\s+(?:the\s+model\s+)?"
+        rf"(?:(?:has|uses|includes)\s+)?{term}",
+        rf"\b(?:no|insufficient)\s+information\s+(?:about|on)\s+{term}",
+        rf"\b(?:does|did|do)\s+not\s+(?:specify|report|mention|document|provide)\s+{term}",
+    )
+    return any(
+        match.start() <= start and end <= match.end()
+        for pattern in patterns
+        for match in re.finditer(pattern, content)
+    )
 
 
 def _numbers_in(value: object) -> list[float]:
@@ -349,12 +398,16 @@ def validate_diagnosis_report(
         if finding.certainty == "confirmed" and _CAUSAL.search(
             f"{finding.issue} {finding.evidence}"
         ):
-            raise DiagnosisValidationError("Confirmed causal or interpretive diagnosis lacks direct proof.")
+            raise DiagnosisValidationError(
+                "certainty", "Confirmed causal or interpretive diagnosis lacks direct proof."
+            )
     contents = [validated.summary]
     contents.extend(part for finding in validated.findings for part in (finding.issue, finding.evidence))
     for content in contents:
         if _NONFINITE_CLAIM.search(content):
-            raise DiagnosisValidationError("Diagnosis contains an unmeasured nonfinite value.")
+            raise DiagnosisValidationError(
+                "nonfinite_claim", "Diagnosis contains an unmeasured nonfinite value."
+            )
         for match in _METRIC_CLAIM.finditer(content):
             name = f"{match.group('split').lower()}_{match.group('metric').lower()}"
             candidates = _matching_sources(
@@ -367,7 +420,9 @@ def validate_diagnosis_report(
                 for candidate in candidates
                 for known in metric_values.get(candidate, {}).get(name, [])
             ):
-                raise DiagnosisValidationError(f"Diagnosis misstates or invents {name}.")
+                raise DiagnosisValidationError(
+                    "metric_value", f"Diagnosis misstates or invents {name}."
+                )
         for match in _GAP_CLAIM.finditer(content):
             metric = match.group("metric").lower()
             candidates = _matching_sources(
@@ -380,24 +435,38 @@ def validate_diagnosis_report(
                 for candidate in candidates
                 for known in gap_values.get(candidate, {}).get(metric, [])
             ):
-                raise DiagnosisValidationError(f"Diagnosis misstates or invents {metric} gap.")
+                raise DiagnosisValidationError(
+                    "gap_value", f"Diagnosis misstates or invents {metric} gap."
+                )
         for match in _ARCHITECTURE_COUNT.finditer(content):
             unit = match.group("unit").lower().removesuffix("s")
             if _count_value(match.group("count")) not in architecture_counts.get(unit, set()):
-                raise DiagnosisValidationError("Diagnosis invents an architecture count.")
+                raise DiagnosisValidationError(
+                    "architecture_count", "Diagnosis invents an architecture count."
+                )
         for token in _NUMBERS.findall(content):
             number = _numeric_value(token)
             if not math.isfinite(number) or not any(
                 _matches_claim(number, value, token)
                 for value in allowed
             ):
-                raise DiagnosisValidationError("Diagnosis contains a numerical claim absent from the supplied evidence.")
+                raise DiagnosisValidationError(
+                    "unsupported_number",
+                    "Diagnosis contains a numerical claim absent from the supplied evidence.",
+                )
         lower = content.lower()
         for term, synonyms in _ARCHITECTURE_TERMS.items():
-            if any(re.search(rf"\b{re.escape(alias)}\b", lower) for alias in synonyms) and not any(
-                re.search(rf"\b{re.escape(alias)}\b", architecture) for alias in synonyms
-            ):
-                raise DiagnosisValidationError(f"Diagnosis references unsupported architecture detail: {term}.")
+            if any(re.search(rf"\b{re.escape(alias)}\b", architecture) for alias in synonyms):
+                continue
+            for alias in synonyms:
+                for match in re.finditer(rf"\b{re.escape(alias)}\b", lower):
+                    if not _explicitly_unknown_architecture(
+                        lower, alias, match.start(), match.end()
+                    ):
+                        raise DiagnosisValidationError(
+                            "architecture_term",
+                            f"Diagnosis references unsupported architecture detail: {term}.",
+                        )
     return validated
 
 

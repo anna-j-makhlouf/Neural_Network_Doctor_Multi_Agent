@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import httpx
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.output_parsers import PydanticOutputParser
 from langchain_google_genai.chat_models import GoogleAuthenticationError, GoogleRateLimitError
 from pydantic import SecretStr, ValidationError
 import pytest
@@ -337,6 +340,51 @@ def test_claim_rounding_tolerance_respects_displayed_precision() -> None:
         }, evidence)
 
 
+def test_accuracy_gap_in_percentage_points_and_spelled_percent_is_valid() -> None:
+    evidence = build_diagnosis_evidence(_paired_state())
+    report = validate_diagnosis_report({
+        "findings": [{
+            "issue": "Possible generalization gap",
+            "evidence": (
+                "Training accuracy is 97 percent and validation accuracy is "
+                "71 percent, a gap of 26 percentage points."
+            ),
+            "certainty": "suspected",
+        }],
+        "summary": "The measured accuracy gap is 26 percentage points.",
+    }, evidence)
+    assert len(report.findings) == 1
+    with pytest.raises(DiagnosisValidationError, match="numerical claim"):
+        validate_diagnosis_report({
+            "findings": [{
+                "issue": "Possible gap", "evidence": "The gap is 27 percentage points."
+            }],
+            "summary": "Review the values.",
+        }, evidence)
+
+
+def test_unknown_architecture_reference_is_not_a_fabricated_component() -> None:
+    evidence = build_diagnosis_evidence(_paired_state())
+    for wording in (
+        "Dropout is not specified in the supplied architecture summary.",
+        "No dropout details were provided.",
+    ):
+        report = validate_diagnosis_report({
+            "findings": [{
+                "issue": "Architecture evidence is incomplete",
+                "evidence": wording,
+                "certainty": "confirmed",
+            }],
+            "summary": "It is unknown whether dropout is used.",
+        }, evidence)
+        assert len(report.findings) == 1
+    with pytest.raises(DiagnosisValidationError, match="architecture detail"):
+        validate_diagnosis_report({
+            "findings": [{"issue": "Model lacks dropout", "evidence": "No dropout layer exists."}],
+            "summary": "Architecture is incomplete.",
+        }, evidence)
+
+
 def test_graph_invokes_native_structured_model_and_replaces_duplicate_findings() -> None:
     finding = {"issue": "Possible overfitting", "evidence": "Training accuracy is 0.97 and validation accuracy is 0.71.", "certainty": "suspected"}
     client = _client({"findings": [finding, finding], "summary": "The paired results suggest a generalization gap."})
@@ -485,7 +533,118 @@ def test_malformed_structured_response_is_failure(response: object) -> None:
     result = invoke_diagnosis_graph(_paired_state(), client_factory=lambda: _client(response))
     assert result.diagnosis_findings == []
     assert result.diagnosis_summary is None
-    assert "invalid or unsupported" in result.errors[-1]
+    assert "invalid diagnosis schema" in result.errors[-1]
+    assert "Debug [" not in result.errors[-1]
+
+
+@pytest.mark.parametrize(("response", "rule"), [
+    ({"findings": [{"issue": "Possible gap", "evidence": "Validation accuracy is 0.98."}], "summary": "Check metrics."}, "metric_value"),
+    ({"findings": [{"issue": "Model uses convolutional layers", "evidence": "Architecture was inspected."}], "summary": "Check architecture."}, "architecture_term"),
+    ({"findings": [{"issue": "Overfitting", "evidence": "Training accuracy is 0.97.", "certainty": "confirmed"}], "summary": "Check cause."}, "certainty"),
+    ({"findings": [{"issue": "Unsupported number", "evidence": "The score is 0.99."}], "summary": "Check metric."}, "unsupported_number"),
+])
+def test_optional_claim_debug_names_rule_without_echoing_response(
+    response: dict[str, object], rule: str
+) -> None:
+    response = {
+        **response,
+        "summary": "private-key-material; " + str(response["summary"]),
+    }
+    production = invoke_diagnosis_graph(
+        _paired_state(), client_factory=lambda: _client(response)
+    )
+    debug = invoke_diagnosis_graph(
+        _paired_state(), client_factory=lambda: _client(response),
+        debug_validation=True,
+    )
+    assert "unsupported diagnosis claim" in production.errors[-1]
+    assert "Debug [" not in production.errors[-1]
+    assert f"Debug [{rule}]" in debug.errors[-1]
+    assert "private-key-material" not in debug.errors[-1]
+    assert debug.diagnosis_findings == []
+
+
+def test_debug_identifies_source_attribution_without_exposing_response() -> None:
+    state = DoctorState(
+        baseline_metrics=StandardMetrics(validation_accuracy=0.6),
+        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
+    )
+    response = {
+        "findings": [{"issue": "Observed accuracy", "evidence": "Validation accuracy is 0.6."}],
+        "summary": "private-key-material",
+    }
+    result = invoke_diagnosis_graph(
+        state, client_factory=lambda: _client(response), debug_validation=True,
+    )
+    assert "Debug [source_attribution]" in result.errors[-1]
+    assert "private-key-material" not in result.errors[-1]
+
+
+def test_schema_debug_reports_field_and_type_without_input_value() -> None:
+    response = {
+        "findings": [{"issue": "private-key-material", "evidence": ""}],
+        "summary": "Some conclusion.",
+    }
+    result = invoke_diagnosis_graph(
+        _paired_state(), client_factory=lambda: _client(response),
+        debug_validation=True,
+    )
+    assert "invalid diagnosis schema" in result.errors[-1]
+    assert "schema.string_too_short at findings.0.evidence" in result.errors[-1]
+    assert "private-key-material" not in result.errors[-1]
+
+
+def test_parser_failure_has_separate_safe_debug_category() -> None:
+    result = invoke_diagnosis_graph(
+        _paired_state(),
+        client_factory=lambda: _client(error=OutputParserException("private-key-material")),
+        debug_validation=True,
+    )
+    assert "Debug [structured_output_parse]" in result.errors[-1]
+    assert "private-key-material" not in result.errors[-1]
+
+
+def test_langchain_wrapped_pydantic_error_is_reported_as_schema_failure() -> None:
+    parser = PydanticOutputParser(pydantic_object=DiagnosisReport)
+    with pytest.raises(OutputParserException) as caught:
+        parser.parse(
+            '{"findings": [{"issue": "private-key-material"}], "summary": "Conclusion"}'
+        )
+    assert isinstance(caught.value.__cause__, ValidationError)
+    result = invoke_diagnosis_graph(
+        _paired_state(), client_factory=lambda: _client(error=caught.value),
+        debug_validation=True,
+    )
+    assert "invalid diagnosis schema" in result.errors[-1]
+    assert "schema.missing at findings.0.evidence" in result.errors[-1]
+    assert "private-key-material" not in result.errors[-1]
+
+
+def test_demo_debug_flag_is_opt_in_without_invoking_client(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts import demo_diagnosis
+
+    called: list[bool] = []
+    monkeypatch.setattr(
+        demo_diagnosis, "load_gemini_config",
+        lambda: SimpleNamespace(model="offline-test-model"),
+    )
+    forbidden_client = MagicMock(side_effect=AssertionError("client must not be called"))
+    monkeypatch.setattr(demo_diagnosis, "create_gemini_client", forbidden_client)
+
+    def fake_invoke(state: DoctorState, *, client_factory: object, debug_validation: bool) -> DoctorState:
+        called.append(debug_validation)
+        detail = " Debug [metric_value]: Claimed metric value was not measured." if debug_validation else ""
+        return state.with_updates(errors=[f"Diagnosis: Gemini returned an unsupported diagnosis claim.{detail}"])
+
+    monkeypatch.setattr(demo_diagnosis, "invoke_diagnosis_graph", fake_invoke)
+    assert demo_diagnosis.main([]) == 1
+    assert "Debug [" not in capsys.readouterr().err
+    assert demo_diagnosis.main(["--debug-validation"]) == 1
+    assert "Debug [metric_value]" in capsys.readouterr().err
+    assert called == [False, True]
+    forbidden_client.assert_not_called()
 
 
 def test_isolated_graph_keeps_placeholder_graph_separate() -> None:

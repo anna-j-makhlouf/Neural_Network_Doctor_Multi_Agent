@@ -139,6 +139,19 @@ exits nonzero if the required live call fails. The original placeholder and
 Task 3 Gemini demonstration graphs remain separate. Task 5 will add the
 Research Agent; it is not included here.
 
+If a live diagnosis is rejected by validation, run the demo explicitly with
+`python scripts/demo_diagnosis.py --debug-validation`. This opt-in mode still
+makes a live Gemini request. It prints a rule code and safe reason for a schema
+or evidence rejection, including Pydantic errors wrapped by LangChain's parser,
+without printing the response, input data, or API key.
+Ordinary runs keep a short sanitized error. For example, `metric_value` means
+a quoted metric was not measured in its stated source; `source_attribution`
+means a metric was supplied by more than one source without a source label.
+The validator accepts accuracy values written as percentages and accuracy
+gaps written as percentage points. It also accepts explicit statements that
+an architecture detail was not specified, while rejecting claims that an
+unprovided component is present or absent.
+
 ## Shared State (Task 2A)
 
 `DoctorState` in `src/neural_network_doctor/graph/state.py` holds model and

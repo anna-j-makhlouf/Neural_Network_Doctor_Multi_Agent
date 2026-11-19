@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 
 from neural_network_doctor.graph.diagnosis_workflow import invoke_diagnosis_graph
@@ -10,7 +11,13 @@ from neural_network_doctor.utils.gemini import GeminiConfigurationError, create_
 from neural_network_doctor.utils.metrics import StandardMetrics
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--debug-validation", action="store_true",
+        help="Show safe schema or claim-rejection reasons if validation fails.",
+    )
+    args = parser.parse_args(argv)
     print("Synthetic example only; these metrics were not measured from a trained model.")
     state = DoctorState(
         architecture_summary="Fictional dense classification model with two hidden layers.",
@@ -27,7 +34,11 @@ def main() -> int:
         return 2
     print(f"Calling Gemini model {config.model} for structured diagnosis...")
     try:
-        result = invoke_diagnosis_graph(state, client_factory=lambda: create_gemini_client(config))
+        result = invoke_diagnosis_graph(
+            state,
+            client_factory=lambda: create_gemini_client(config),
+            debug_validation=args.debug_validation,
+        )
     except Exception:
         print("Diagnosis demo failed: graph execution error.", file=sys.stderr)
         return 1

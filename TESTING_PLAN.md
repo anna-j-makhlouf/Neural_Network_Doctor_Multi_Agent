@@ -95,6 +95,12 @@ Test:
 - Native structured-output invocation, schema validation, duplicate collapse,
   serialization, unsupported numerical and architecture claims, and confirmed
   causal-claim rejection.
+- Optional safe debug output distinguishes schema errors, parser failures,
+  numerical claims, source attribution, architecture claims, and certainty;
+  production errors contain no response text or credentials.
+- Equivalent percentage wording and explicit unknown architecture statements
+  are accepted when supported; fabricated values and unsupported assertions
+  remain rejected.
 - No-model-call insufficient-evidence behavior, safe provider errors, retry
   cleanup of diagnosis errors and stale warnings, and preservation of unrelated
   `DoctorState` fields.
