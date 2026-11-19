@@ -336,6 +336,24 @@ trained,” “best measured candidate needs confirmation,” and a plain statem
 that an unprovided metric was not measured. The exact cause of
 a particular live rejection remains unknown until its safe rule is captured.
 
+The Evaluation prompt now defines each `EvaluationReport` field, tells Gemini
+to copy Python's `verified_interpretation`, and gives qualitative examples for
+different verified outcomes. An optional `retry_invalid_response=True` (or
+`--retry-invalid-response` in the Evaluation demo) permits **one** correction
+call after a rejected claim, schema, or parse result. That call receives the
+verified input again plus a fixed instruction for the failed validation rule;
+it never receives the rejected response or provider error text. The default
+remains one inference. Authentication, quota, service, and timeout failures do
+not trigger this correction. Python still owns comparisons, best-model
+selection, and the attempt limit. To opt in during one deliberate live demo:
+
+```bash
+.venv/bin/python scripts/demo_evaluation.py --retry-invalid-response --debug-validation
+```
+
+The integrated graph exposes the same option as
+`evaluation_retry_invalid_response=True`.
+
 ## Integrated Four-Agent Workflow (Task 8)
 
 `src/neural_network_doctor/graph/integrated_workflow.py` connects the existing

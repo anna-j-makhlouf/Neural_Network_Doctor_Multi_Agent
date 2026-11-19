@@ -7,12 +7,13 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.exceptions import OutputParserException
 from langchain_core.output_parsers import PydanticOutputParser
 from langchain_google_genai.chat_models import (
-    GoogleAuthenticationError, GooglePermissionDeniedError, GoogleRateLimitError,
+    GoogleAPIError, GoogleAuthenticationError, GooglePermissionDeniedError, GoogleRateLimitError,
 )
 from pydantic import SecretStr, ValidationError
 
@@ -383,6 +384,24 @@ def test_prompt_contains_only_verified_compact_facts() -> None:
     assert json.loads(failure_payload)["failed_attempt_numbers"] == [2]
 
 
+def test_prompt_names_each_schema_field_and_its_examples_pass_validation() -> None:
+    improvement = assess_evaluation(_state())
+    prompt = evaluation_messages(improvement)[0].content
+    for field in (
+        "interpretation", "findings", "summary", "recommended_decision", "rationale",
+        "verified_interpretation", "remaining_attempts",
+    ):
+        assert field in prompt
+    assert "Python has already verified every numerical comparison" in prompt
+    assert "Do not recalculate" in prompt
+    assert "experiment or attempt identifiers" in prompt
+    examples = [json.loads(line) for line in prompt.splitlines() if line.startswith("{")]
+    assert len(examples) == 2
+    assert validate_evaluation_report(examples[0], improvement).interpretation == "improvement_observed"
+    no_improvement = assess_evaluation(_state(results=((1, 0.65, "worse.keras"),)))
+    assert validate_evaluation_report(examples[1], no_improvement).interpretation == "no_improvement"
+
+
 def test_valid_structured_report_and_serialization() -> None:
     assessment = assess_evaluation(_state())
     report = validate_evaluation_report(_report(), assessment)
@@ -610,6 +629,140 @@ def test_invalid_model_response_cannot_replace_verified_findings(
     assert category in result.errors[-1]
 
 
+def test_opt_in_correction_accepts_second_valid_response_without_raw_output() -> None:
+    client = _client()
+    runnable = client.with_structured_output.return_value
+    invalid = {**_report(), "summary": "Validation accuracy is 0.99. secret-provider-text"}
+    runnable.invoke.side_effect = [invalid, _report()]
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: client, retry_invalid_response=True,
+    )
+    assert runnable.invoke.call_count == 2
+    first_messages = runnable.invoke.call_args_list[0].args[0]
+    second_messages = runnable.invoke.call_args_list[1].args[0]
+    assert len(first_messages) == 2 and len(second_messages) == 3
+    assert second_messages[:2] == first_messages
+    assert "numeric_claim" in second_messages[2].content
+    assert "Remove all numbers" in second_messages[2].content
+    assert "0.99" not in second_messages[2].content
+    assert "secret-provider-text" not in second_messages[2].content
+    assert result.errors == []
+    assert result.evaluation_summary == _report()["summary"]
+    assert result.best_model_ref == "trial-1.keras"
+    assert result.best_validation_score == 0.79
+
+
+@pytest.mark.parametrize("first", [
+    {**_report(), "interpretation": "no_improvement"},
+    {**_report(), "summary": " "},
+    None,
+])
+def test_correction_handles_claim_and_schema_failures_with_fixed_instruction(first: object) -> None:
+    client = _client()
+    runnable = client.with_structured_output.return_value
+    runnable.invoke.side_effect = [first, _report()]
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: client, retry_invalid_response=True,
+    )
+    assert runnable.invoke.call_count == 2
+    instruction = runnable.invoke.call_args_list[1].args[0][2].content
+    assert ("outcome_label" if isinstance(first, dict) and first.get("interpretation") == "no_improvement" else "schema") in instruction
+    assert "Return a fresh response" in instruction
+    assert result.errors == []
+
+
+def test_correction_is_bounded_and_rejected_second_response_keeps_python_facts() -> None:
+    client = _client()
+    runnable = client.with_structured_output.return_value
+    runnable.invoke.side_effect = [
+        {**_report(), "summary": "Validation accuracy is 0.99. secret"},
+        {**_report(), "summary": "The model was trained. secret"},
+        _report(),
+    ]
+    state = _state(evaluation_findings=["Stale claim"])
+    result = invoke_evaluation_graph(
+        state, client_factory=lambda: client, retry_invalid_response=True,
+        debug_validation=True,
+    )
+    assert runnable.invoke.call_count == 2
+    assert "Debug [unsupported_claim]" in result.errors[-1]
+    assert "secret" not in result.model_dump_json()
+    assert result.evaluation_findings == list(assess_evaluation(state).findings)
+    assert result.best_model_ref == "trial-1.keras"
+
+
+def test_parser_failure_gets_one_safe_correction_without_raw_response() -> None:
+    client = _client()
+    runnable = client.with_structured_output.return_value
+    runnable.invoke.side_effect = [OutputParserException("private raw response"), _report()]
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: client, retry_invalid_response=True,
+    )
+    assert runnable.invoke.call_count == 2
+    correction = runnable.invoke.call_args_list[1].args[0][2].content
+    assert "structured_output_parse" in correction
+    assert "private raw response" not in correction
+    assert result.errors == []
+
+
+def test_provider_error_during_correction_stops_without_another_attempt() -> None:
+    client = _client()
+    runnable = client.with_structured_output.return_value
+    runnable.invoke.side_effect = [
+        {**_report(), "summary": "Validation accuracy is 0.99."},
+        GoogleAPIError(code=503, response_json={"status": "UNAVAILABLE", "message": "private"}, response=None),
+        _report(),
+    ]
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: client, retry_invalid_response=True,
+    )
+    assert runnable.invoke.call_count == 2
+    assert "temporarily unavailable" in result.errors[-1]
+    assert "private" not in result.errors[-1]
+    assert result.evaluation_findings == list(assess_evaluation(_state()).findings)
+
+
+@pytest.mark.parametrize("failure", [
+    GoogleAuthenticationError("private authentication response"),
+    GoogleRateLimitError("private quota response"),
+    GoogleAPIError(code=503, response_json={"status": "UNAVAILABLE", "message": "private server response"}, response=None),
+    httpx.ReadTimeout("private timeout response"),
+])
+def test_provider_failures_never_trigger_correction_inference(failure: Exception) -> None:
+    client = _client(error=failure)
+    runnable = client.with_structured_output.return_value
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: client, retry_invalid_response=True,
+    )
+    assert runnable.invoke.call_count == 1
+    assert result.errors and "private" not in result.errors[-1]
+    assert result.evaluation_findings == list(assess_evaluation(_state()).findings)
+
+
+def test_default_keeps_single_inference_after_invalid_response() -> None:
+    client = _client({**_report(), "summary": "Validation accuracy is 0.99."})
+    result = invoke_evaluation_graph(_state(), client_factory=lambda: client)
+    assert client.with_structured_output.return_value.invoke.call_count == 1
+    assert "unsupported evaluation claims" in result.errors[-1]
+
+
+def test_opt_in_correction_does_not_add_a_call_for_valid_or_missing_evidence() -> None:
+    client = _client(_report())
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: client, retry_invalid_response=True,
+    )
+    assert result.errors == []
+    assert client.with_structured_output.return_value.invoke.call_count == 1
+
+    absent = _state(results=(), current=0)
+    factory = MagicMock(side_effect=AssertionError("Gemini must not be called"))
+    skipped = invoke_evaluation_graph(
+        absent, client_factory=factory, retry_invalid_response=True,
+    )
+    factory.assert_not_called()
+    assert skipped.evaluation_decision is None
+
+
 @pytest.mark.parametrize(("change", "rule"), [
     ({"interpretation": "no_improvement"}, "outcome_label"),
     ({"summary": "Validation accuracy is 0.99."}, "numeric_claim"),
@@ -708,12 +861,13 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
     forbidden = MagicMock(side_effect=AssertionError("No live client in tests"))
     monkeypatch.setattr(demo_evaluation, "create_gemini_client", forbidden)
 
-    called: list[tuple[bool, bool]] = []
+    called: list[tuple[bool, bool, bool]] = []
 
     def success(
         state: DoctorState, *, client_factory: object, debug_validation: bool, debug_api: bool,
+        retry_invalid_response: bool,
     ) -> DoctorState:
-        called.append((debug_validation, debug_api))
+        called.append((debug_validation, debug_api, retry_invalid_response))
         assert len(state.experiment_history) == 2
         assert state.baseline_protocol == state.experiment_protocol
         return state.with_updates(
@@ -730,12 +884,13 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
     assert "Best measured candidate: experiment_1" in printed
     assert "Remaining attempt budget: 1" in printed
     assert "No neural network was loaded, modified, or trained" in printed
-    assert called == [(False, False)]
+    assert called == [(False, False, False)]
 
     def failure(
         state: DoctorState, *, client_factory: object, debug_validation: bool, debug_api: bool,
+        retry_invalid_response: bool,
     ) -> DoctorState:
-        called.append((debug_validation, debug_api))
+        called.append((debug_validation, debug_api, retry_invalid_response))
         detail = " Debug [numeric_claim]: Numerical claim was not measured." if debug_validation else ""
         return state.with_updates(
             errors=[f"Evaluation: Gemini returned unsupported evaluation claims.{detail}"]
@@ -749,5 +904,10 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
     assert "Debug [numeric_claim]" in capsys.readouterr().err
     assert demo_evaluation.main(["--debug-api"]) == 1
     capsys.readouterr()
-    assert called == [(False, False), (False, False), (True, False), (False, True)]
+    assert demo_evaluation.main(["--retry-invalid-response"]) == 1
+    capsys.readouterr()
+    assert called == [
+        (False, False, False), (False, False, False),
+        (True, False, False), (False, True, False), (False, False, True),
+    ]
     forbidden.assert_not_called()

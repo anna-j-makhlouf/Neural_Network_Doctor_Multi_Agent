@@ -353,6 +353,28 @@ def test_api_diagnostic_is_absent_by_default_for_same_server_error() -> None:
     assert "API diagnostic" not in result.model_dump_json()
 
 
+def test_integrated_graph_forwards_optional_evaluation_correction_only() -> None:
+    mocks = _factories()
+    evaluation = mocks["evaluation"][1]
+    evaluation.invoke.side_effect = [
+        {**_evaluation(), "summary": "Validation accuracy is 0.99."},
+        _evaluation(),
+    ]
+    result = invoke_integrated_graph(
+        _state(), research_sources=(_source(),),
+        diagnosis_client_factory=mocks["diagnosis"][0],
+        research_client_factory=mocks["research"][0],
+        modification_client_factory=mocks["modification"][0],
+        evaluation_client_factory=mocks["evaluation"][0],
+        evaluation_retry_invalid_response=True,
+    )
+    assert result.errors == []
+    assert result.evaluation_decision == "continue"
+    assert evaluation.invoke.call_count == 2
+    for stage in ("diagnosis", "research", "modification"):
+        assert mocks[stage][1].invoke.call_count == 1
+
+
 def test_invalid_diagnosis_and_evaluation_responses_keep_verified_state() -> None:
     mocks = _factories(diagnosis={"findings": [{
         "issue": "Possible overfitting", "evidence": "Validation accuracy is 0.99.",

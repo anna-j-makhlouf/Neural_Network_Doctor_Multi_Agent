@@ -122,6 +122,7 @@ def build_integrated_graph(
     diagnosis_debug_validation: bool = False,
     evaluation_debug_validation: bool = False,
     debug_api: bool = False,
+    evaluation_retry_invalid_response: bool = False,
 ) -> CompiledStateGraph:
     """Compile the four existing agents in a fixed, guarded sequence.
 
@@ -152,6 +153,7 @@ def build_integrated_graph(
         _traced("evaluation", make_evaluation_node(
             evaluation_client_factory, debug_validation=evaluation_debug_validation,
             debug_api=debug_api,
+            retry_invalid_response=evaluation_retry_invalid_response,
         )),
     )
     builder.add_edge(START, "diagnosis")
@@ -173,6 +175,7 @@ def invoke_integrated_graph(
     diagnosis_debug_validation: bool = False,
     evaluation_debug_validation: bool = False,
     debug_api: bool = False,
+    evaluation_retry_invalid_response: bool = False,
 ) -> DoctorState:
     """Run the fixed graph and validate both state boundaries."""
     graph = build_integrated_graph(
@@ -184,5 +187,6 @@ def invoke_integrated_graph(
         diagnosis_debug_validation=diagnosis_debug_validation,
         evaluation_debug_validation=evaluation_debug_validation,
         debug_api=debug_api,
+        evaluation_retry_invalid_response=evaluation_retry_invalid_response,
     )
     return invoke_doctor_graph(initial_state, graph)

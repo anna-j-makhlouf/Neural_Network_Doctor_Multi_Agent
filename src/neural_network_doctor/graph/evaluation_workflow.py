@@ -7,6 +7,7 @@ from collections.abc import Callable
 import httpx
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
 from langchain_google_genai.chat_models import (
     ChatGoogleGenerativeAIError, GoogleAPIError, GoogleAuthenticationError,
     GoogleInvalidRequestError, GoogleModelNotFoundError,
@@ -136,9 +137,42 @@ def _validation_failure(
     return _explanation_failure(state, assessment, message)
 
 
+_CORRECTION_INSTRUCTIONS = {
+    "outcome_label": "Copy verified_interpretation into interpretation exactly.",
+    "numeric_claim": "Remove all numbers, percentages, scores, and experiment identifiers from free text.",
+    "source_or_code": "Remove references, links, and code fragments from free text.",
+    "winner_claim": "Do not name or choose a winner in free text; Python already chose it.",
+    "unsupported_claim": "Remove unverified execution, metric, certainty, and future-improvement claims.",
+    "unmeasured_tradeoff": "Remove any tradeoff that lacks a supplied measurement.",
+    "outcome_wording": "Describe only outcome labels present in the verified Python comparisons.",
+    "metric_scope": "Discuss only the selected validation metric and avoid other metric trends.",
+    "schema": "Return all five EvaluationReport fields with their specified types and allowed labels.",
+    "structured_output_parse": "Return one valid EvaluationReport object matching the requested schema.",
+}
+
+
+def _correction_rule(error: EvaluationValidationError | ValidationError | OutputParserException) -> str:
+    if isinstance(error, EvaluationValidationError):
+        return error.rule if error.rule in _CORRECTION_INSTRUCTIONS else "schema"
+    if isinstance(error, ValidationError):
+        return "schema"
+    return "structured_output_parse"
+
+
+def _correction_message(rule: str) -> HumanMessage:
+    """Use only fixed instructions; never echo the rejected response or exception."""
+    instruction = _CORRECTION_INSTRUCTIONS[rule]
+    return HumanMessage(content=(
+        f"Your previous structured response failed validation rule {rule}. "
+        f"{instruction} Return a fresh response following the system schema. "
+        "Do not add new measurements or claims."
+    ))
+
+
 def make_evaluation_node(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *, debug_validation: bool = False, debug_api: bool = False,
+    retry_invalid_response: bool = False,
 ) -> Callable[[DoctorState], dict[str, object]]:
     """Create the validated evaluation node for either workflow."""
 
@@ -160,8 +194,16 @@ def make_evaluation_node(
             structured = client_factory().with_structured_output(
                 EvaluationReport, method="json_schema"
             )
-            response = structured.invoke(evaluation_messages(assessment), max_output_tokens=768)
-            report = validate_evaluation_report(response, assessment)
+            messages = evaluation_messages(assessment)
+            for attempt in range(2 if retry_invalid_response else 1):
+                try:
+                    response = structured.invoke(messages, max_output_tokens=768)
+                    report = validate_evaluation_report(response, assessment)
+                    break
+                except (EvaluationValidationError, ValidationError, OutputParserException) as error:
+                    if attempt or not retry_invalid_response:
+                        raise
+                    messages = [*messages, _correction_message(_correction_rule(error))]
         except GeminiConfigurationError as error:
             return _explanation_failure(state, assessment, api_failure_message("Gemini configuration failed. Check GOOGLE_API_KEY and GEMINI settings.", "Evaluation", error, enabled=debug_api))
         except GoogleAuthenticationError as error:
@@ -236,12 +278,16 @@ def make_evaluation_node(
 def build_evaluation_graph(
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *, debug_validation: bool = False, debug_api: bool = False,
+    retry_invalid_response: bool = False,
 ) -> CompiledStateGraph:
     """Compile one evaluation node; only Python compares validation scores."""
     builder = StateGraph(DoctorState)
     builder.add_node(
         "evaluation_agent",
-        make_evaluation_node(client_factory, debug_validation=debug_validation, debug_api=debug_api),
+        make_evaluation_node(
+            client_factory, debug_validation=debug_validation, debug_api=debug_api,
+            retry_invalid_response=retry_invalid_response,
+        ),
     )
     builder.add_edge(START, "evaluation_agent")
     builder.add_edge("evaluation_agent", END)
@@ -252,9 +298,13 @@ def invoke_evaluation_graph(
     initial_state: DoctorState,
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *, debug_validation: bool = False, debug_api: bool = False,
+    retry_invalid_response: bool = False,
 ) -> DoctorState:
     """Validate both state boundaries around the isolated evaluation graph."""
     return invoke_doctor_graph(
         initial_state,
-        build_evaluation_graph(client_factory, debug_validation=debug_validation, debug_api=debug_api),
+        build_evaluation_graph(
+            client_factory, debug_validation=debug_validation, debug_api=debug_api,
+            retry_invalid_response=retry_invalid_response,
+        ),
     )

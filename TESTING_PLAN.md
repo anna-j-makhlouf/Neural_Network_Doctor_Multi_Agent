@@ -174,6 +174,9 @@ Test:
 - Opt-in safe validation diagnostics for schema, parser, numerical, winner,
   outcome, and wording failures; regression checks for valid negated cautions
   and general resource constraints without exposing response text.
+- Field-specific prompt examples validated against the report schema; at most
+  one opt-in correction call for rejected structured output, with a fixed
+  rule-specific instruction and no retry for provider failures.
 - Mocked demo and offline installed Gemini JSON-schema preparation; all Task
   1–6 regressions, placeholder graph demo, and setup verifier.
 

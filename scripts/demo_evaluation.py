@@ -63,6 +63,10 @@ def main(argv: list[str] | None = None) -> int:
         "--debug-api", action="store_true",
         help="Show allowlisted provider error metadata if the API request fails.",
     )
+    parser.add_argument(
+        "--retry-invalid-response", action="store_true",
+        help="Allow one correction attempt after a structured response fails validation.",
+    )
     args = parser.parse_args(argv)
     print("All performance numbers are synthetic; no Keras model was loaded, modified, or trained.")
     state = synthetic_state()
@@ -90,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             state, client_factory=lambda: create_gemini_client(config),
             debug_validation=args.debug_validation,
             debug_api=args.debug_api,
+            retry_invalid_response=args.retry_invalid_response,
         )
     except Exception:
         print("Evaluation demo failed: graph execution error.", file=sys.stderr)
