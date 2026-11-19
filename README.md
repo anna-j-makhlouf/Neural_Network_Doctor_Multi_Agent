@@ -68,13 +68,13 @@ Compares experiment results and determines whether to continue.
 ## Project Status
 
 Task 1, Tasks 2A–2D, the Task 3 Gemini integration, the isolated Task 4–7
-Diagnosis, Research, Modification, and Evaluation Agents, and the Task 8
-four-agent workflow are implemented. The repository provides a validated
+Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
+four-agent workflow, and Task 9 deterministic Keras inspection are implemented. The repository provides a validated
 Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-Real neural-network inspection, RAG, model modification, training,
+RAG, model modification, training,
 real model evaluation, conditional routing, and memory remain planned.
 
 ## Diagnosis Agent (Task 4)
@@ -424,6 +424,48 @@ The other isolated live demos also accept `--debug-api`, including
 existing `--debug-validation` flag for rejected model outputs. No routine
 test or offline demo makes a live Gemini request.
 
+## Real Keras Inspection (Task 9)
+
+`tools/model_inspection.py` inspects an already-instantiated, built-in Keras
+Sequential model or a simple single-input, single-output Functional model.
+It accepts Dense, Dropout, Flatten, BatchNormalization, Conv2D, and InputLayer
+layers. It reports shapes when known, layer names/types/configuration, parameter
+counts, and safe optimizer/loss names when compiled. Custom layers,
+subclassed models, custom activations, unbuilt models, and unsupported graph
+structures fail clearly. Inspection does not call the model, read weights, or
+load files. Its agent-facing architecture summary omits user-defined names.
+
+`tools/history_analysis.py` uses the existing Keras history normalizer. It
+reports recorded epoch count, available series, initial/final values, best
+validation epochs (one-based), and final paired gaps only from a single
+supplied aligned history. `tools/dataset_inspection.py` accepts bounded
+in-memory numeric arrays, reports shape, dtype, finite range, and missing or
+nonfinite counts. With labels and an explicit `task="classification"`, it
+reports anonymous class counts and imbalance ratio; without that task, it
+does not infer class balance. Split labels are supplied explicitly.
+
+`inspect_model_to_state(...)` writes a factual architecture summary and only
+the dataset, history, evaluation, model reference, and objective information
+the caller explicitly supplies. It reuses `normalize_keras_evaluation()` and
+returns a validated, serializable `DoctorState` for the existing four-agent
+graph. The caller is responsible for ensuring supplied measurements belong to
+the inspected model; no model execution establishes that provenance here.
+Unsupported custom metrics retain their existing limited semantics. No
+training, prediction, evaluation, model modification, or Gemini call occurs.
+
+Run the offline real-model demo:
+
+```bash
+.venv/bin/python scripts/demo_inspection.py
+```
+
+The demo builds a real **untrained** Keras model, inspects its 833 parameters,
+and separately labels an illustrative history as synthetic. Task 9 does not
+load model files; `.keras` files and arbitrary uploads are outside this API.
+Inspection is metadata, not evidence that a model generalizes or improves.
+Task 10 can add retrieval over external knowledge using the validated state;
+autonomous improvement still requires later modification and training tools.
+
 ## Shared State (Task 2A)
 
 `DoctorState` in `src/neural_network_doctor/graph/state.py` holds model and
@@ -467,8 +509,8 @@ no implied meaning. For example,
 returns standard validation loss `0.4`, standard accuracy `0.8`, and additional
 metric `{"auc": 0.9}`. It does not evaluate a model. A baseline or latest
 evaluation may lack the selected objective metric while data is incomplete;
-comparison must wait until that metric is measured. Future inspection tools
-can use `normalize_keras_history(...)` to convert a Keras History object or its
+comparison must wait until that metric is measured. The Task 9 history inspector
+uses `normalize_keras_history(...)` to convert a Keras History object or its
 `.history` mapping into `MetricHistory`. For example, `{"loss": [0.8],
 "val_accuracy": [0.7]}` becomes `training_loss=[0.8]` and
 `validation_accuracy=[0.7]`, with the other standard fields `None`. A history

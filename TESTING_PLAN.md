@@ -230,14 +230,20 @@ live-demo mode; the isolated agent demos remain deliberate live checks.
 ### Task 9: Inspection Tools
 
 Test:
-- Simple Keras model.
-- Model with multiple layers.
-- Valid training history.
-- Missing history.
-- Invalid model.
+- Real tiny Sequential and Functional Keras models, exact layer configuration,
+  shapes, total/trainable/non-trainable parameter counts, and compile metadata.
+- Rejection of unbuilt, custom, subclassed, multi-input, or unsupported models.
+- Supplied History objects and dictionaries, one-based best epochs, paired
+  gaps, missing metrics, malformed or nonfinite series.
+- Bounded arrays, finite ranges, missing/nonfinite values, anonymous class
+  distributions with an explicit classification task, and invalid shapes.
+- `DoctorState` adapter serialization, absence of invented metrics, preserved
+  experiment fields, and unchanged diagnosis evidence and integrated workflow.
 
 Expected result:
-Correct architecture and metric extraction.
+Correct factual inspection without model execution or Gemini. Run
+`.venv/bin/python -m pytest tests/ -q` and
+`.venv/bin/python scripts/demo_inspection.py` offline.
 
 ### Task 10: RAG
 
