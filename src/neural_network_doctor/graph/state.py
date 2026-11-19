@@ -137,6 +137,7 @@ class DoctorState(_StateRecord):
     diagnosis_findings: list[DiagnosisFinding] = Field(default_factory=list)
     diagnosis_summary: NonEmptyStr | None = None
     research_evidence: list[ResearchEvidence] = Field(default_factory=list)
+    research_summary: NonEmptyStr | None = None
     proposed_modifications: list[ModificationProposal] = Field(default_factory=list)
     evaluation_findings: list[NonEmptyStr] = Field(default_factory=list)
     evaluation_decision: Literal["continue", "stop"] | None = None

@@ -117,13 +117,21 @@ diagnosis connectivity or scientific correctness.
 ### Task 5: Research Agent
 
 Test:
-- Receives diagnosis information.
-- Produces relevant research queries.
-- Handles missing evidence.
-- Returns properly formatted findings.
+- Validated caller-supplied source IDs, metadata, excerpt lengths, duplicates,
+  and obvious instruction attempts.
+- Structured recommendations with known source IDs, exact supporting quotes,
+  related diagnosis issues, conditional wording, and original references.
+- Empty recommendations for irrelevant sources; no model call for missing
+  diagnosis or sources.
+- Safe Gemini failures, stale result clearing, duplicate collapse, retry
+  cleanup, and preservation of unrelated state.
+- Existing Task 1–4 tests, placeholder graph demo, and setup verifier.
 
 Expected result:
-Relevant troubleshooting guidance.
+Offline, source-grounded guidance without invented citations. Run
+`python -m pytest tests/ -v`, `python scripts/demo_graph.py`, and
+`python scripts/verify_setup.py`. Run `python scripts/demo_research.py` only
+for a deliberate live call; mocked tests do not establish scientific validity.
 
 ### Task 6: Modification Agent
 

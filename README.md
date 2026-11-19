@@ -68,12 +68,12 @@ Compares experiment results and determines whether to continue.
 ## Project Status
 
 Task 1, Tasks 2A–2D, the Task 3 Gemini integration, and the isolated Task 4
-Diagnosis Agent are implemented. The
+Diagnosis Agent and Task 5 Research Agent are implemented. The
 repository provides a validated Pydantic state, deterministic LangGraph
 demonstration, Keras metric normalizers, experiment safety interfaces, and a
 separate Gemini demonstration graph.
 
-Real neural-network inspection, the other LLM agents, RAG, model modification, training,
+Real neural-network inspection, the remaining LLM agents, RAG, model modification, training,
 evaluation, conditional routing, and memory remain planned.
 
 ## Diagnosis Agent (Task 4)
@@ -136,8 +136,7 @@ python scripts/demo_diagnosis.py
 
 The script prints the report summary, each issue, evidence, and certainty. It
 exits nonzero if the required live call fails. The original placeholder and
-Task 3 Gemini demonstration graphs remain separate. Task 5 will add the
-Research Agent; it is not included here.
+Task 3 Gemini demonstration graphs remain separate.
 
 If a live diagnosis is rejected by validation, run the demo explicitly with
 `python scripts/demo_diagnosis.py --debug-validation`. This opt-in mode still
@@ -151,6 +150,47 @@ The validator accepts accuracy values written as percentages and accuracy
 gaps written as percentage points. It also accepts explicit statements that
 an architecture detail was not specified, while rejecting claims that an
 unprovided component is present or absent.
+
+## Research Agent (Task 5)
+
+The isolated Research Agent accepts `DoctorState.diagnosis_findings`, the
+optional diagnosis summary and optimization objective, and up to four caller
+supplied `ResearchSource` records. Each source has a unique ID, title, original
+reference, and excerpt of at most 1,800 characters. Sources stay outside the
+graph state. Task 10 can pass retrieved records through this same interface;
+Task 5 performs no vector search, embeddings, or document ingestion.
+
+Gemini receives the diagnosis and supplied excerpts in a bounded JSON payload.
+Its structured `ResearchReport` can contain at most three recommendations.
+Each one must name a supplied source ID and diagnosis issue, copy a short exact
+supporting quote from that source excerpt, and explain why it is relevant.
+The validator rejects unknown IDs, missing quotes, invented URLs, DOIs or
+publication years in model prose, and claims of guaranteed improvement.
+Recommendations for suspected diagnoses must remain conditional. Validated
+results become `DoctorState.research_evidence`; their `source` field is built
+from the **original supplied** ID, title, and reference. For example, output
+may recommend *consider testing dropout* with a supporting excerpt and the
+original Keras Dropout documentation reference.
+The graph stores a research summary, replaces prior findings on retries, and
+clears its own stale errors while preserving unrelated errors. Missing diagnosis
+or sources yields an explicit explanation and no Gemini call.
+
+The live demo uses synthetic diagnosis data and manually written paraphrases
+of the [Keras Dropout documentation](https://keras.io/api/layers/regularization_layers/dropout/)
+and [Keras EarlyStopping documentation](https://keras.io/api/callbacks/early_stopping/).
+These are supplied fixtures, not dynamically retrieved documents. Run it only
+when a live Gemini request is intended:
+
+```bash
+python scripts/demo_research.py
+```
+
+Expected output includes a research summary and, when Gemini finds source
+support, a recommendation with its supplied reference. The script exits
+nonzero on an API or validation failure. Routine pytest tests use mocks.
+Exact quote matching and source ID checks cannot prove that a recommendation
+is scientifically sound or relevant; the caller must vet source provenance,
+and later evaluation must measure any model-specific effect.
 
 ## Shared State (Task 2A)
 
