@@ -120,7 +120,11 @@ Test:
 - Validated caller-supplied source IDs, metadata, excerpt lengths, duplicates,
   and obvious instruction attempts.
 - Structured recommendations with known source IDs, exact supporting quotes,
-  related diagnosis issues, conditional wording, and original references.
+  related diagnosis issues, conditional or experimental proposed actions, and
+  original references. A later `if` clause alone must not satisfy this rule.
+- Diagnosis prompt limits for finding count, issue, evidence, and summary;
+  verify exact-boundary content is preserved and oversized input fails before
+  Gemini without changing the original diagnosis.
 - Empty recommendations for irrelevant sources; no model call for missing
   diagnosis or sources.
 - Safe Gemini failures, stale result clearing, duplicate collapse, retry

@@ -21,8 +21,8 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import ValidationError
 
 from neural_network_doctor.agents.research import (
-    ResearchReport, ResearchSource, ResearchValidationError,
-    research_messages, validate_research_report, validate_sources,
+    ResearchInputError, ResearchReport, ResearchSource, ResearchValidationError,
+    research_messages, validate_research_input, validate_research_report, validate_sources,
 )
 from neural_network_doctor.graph.state import DoctorState
 from neural_network_doctor.graph.workflow import invoke_doctor_graph
@@ -72,6 +72,7 @@ def build_research_graph(
                 warnings=[*_other_warnings(state), explanation], errors=_other_errors(state),
             )
         try:
+            validate_research_input(state)
             structured = client_factory().with_structured_output(
                 ResearchReport, method="json_schema"
             )
@@ -79,6 +80,8 @@ def build_research_graph(
                 research_messages(state, supplied), max_output_tokens=768
             )
             report, evidence = validate_research_report(response, state, supplied)
+        except ResearchInputError as error:
+            return _failure(state, str(error))
         except GeminiConfigurationError:
             return _failure(state, "Gemini configuration failed. Check GOOGLE_API_KEY and GEMINI settings.")
         except GoogleAuthenticationError:

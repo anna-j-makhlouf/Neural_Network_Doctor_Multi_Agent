@@ -161,12 +161,20 @@ graph state. Task 10 can pass retrieved records through this same interface;
 Task 5 performs no vector search, embeddings, or document ingestion.
 
 Gemini receives the diagnosis and supplied excerpts in a bounded JSON payload.
+The research input accepts at most five diagnosis findings, with at most 300
+characters per issue and 1,200 per evidence text, plus a diagnosis summary of
+at most 1,500 characters. If a limit is exceeded, research returns a clear
+error before calling Gemini. It does not truncate the diagnosis or change the
+original `DoctorState` findings and summary; shorten or summarize the input
+explicitly before retrying.
 Its structured `ResearchReport` can contain at most three recommendations.
 Each one must name a supplied source ID and diagnosis issue, copy a short exact
 supporting quote from that source excerpt, and explain why it is relevant.
 The validator rejects unknown IDs, missing quotes, invented URLs, DOIs or
 publication years in model prose, and claims of guaranteed improvement.
-Recommendations for suspected diagnoses must remain conditional. Validated
+Recommendations for suspected diagnoses must propose an experiment or put a
+condition before the proposed action. A later conditional clause about how a
+technique works does not qualify. Validated
 results become `DoctorState.research_evidence`; their `source` field is built
 from the **original supplied** ID, title, and reference. For example, output
 may recommend *consider testing dropout* with a supporting excerpt and the
@@ -190,7 +198,9 @@ support, a recommendation with its supplied reference. The script exits
 nonzero on an API or validation failure. Routine pytest tests use mocks.
 Exact quote matching and source ID checks cannot prove that a recommendation
 is scientifically sound or relevant; the caller must vet source provenance,
-and later evaluation must measure any model-specific effect.
+and later evaluation must measure any model-specific effect. The action
+wording check uses a restricted set of opening phrases; rephrase other valid
+conditional recommendations as an explicit experiment if they are rejected.
 
 ## Shared State (Task 2A)
 

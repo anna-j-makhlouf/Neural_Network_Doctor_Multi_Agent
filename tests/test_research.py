@@ -12,7 +12,9 @@ from langchain_google_genai.chat_models import GoogleAuthenticationError, Google
 from pydantic import SecretStr, ValidationError
 
 from neural_network_doctor.agents.research import (
-    ResearchReport, ResearchSource, ResearchValidationError,
+    MAX_DIAGNOSIS_EVIDENCE_CHARS, MAX_DIAGNOSIS_FINDINGS,
+    MAX_DIAGNOSIS_ISSUE_CHARS, MAX_DIAGNOSIS_SUMMARY_CHARS,
+    ResearchInputError, ResearchReport, ResearchSource, ResearchValidationError,
     research_messages, validate_research_report, validate_sources,
 )
 from neural_network_doctor.graph.research_workflow import (
@@ -98,6 +100,65 @@ def test_prompt_contains_only_supplied_sources_and_diagnosis() -> None:
     assert "model_ref" not in payload
 
 
+def test_research_prompt_preserves_diagnosis_at_explicit_limits() -> None:
+    findings = [DiagnosisFinding(
+        issue=f"{number}:" + "i" * (MAX_DIAGNOSIS_ISSUE_CHARS - 2),
+        evidence="e" * MAX_DIAGNOSIS_EVIDENCE_CHARS,
+    ) for number in range(MAX_DIAGNOSIS_FINDINGS)]
+    summary = "s" * MAX_DIAGNOSIS_SUMMARY_CHARS
+    state = _state().with_updates(diagnosis_findings=findings, diagnosis_summary=summary)
+    payload = json.loads(research_messages(state, [_source()])[1].content)
+    assert payload["diagnosis_findings"] == [finding.model_dump() for finding in findings]
+    assert payload["diagnosis_summary"] == summary
+    assert state.diagnosis_findings == findings
+
+
+@pytest.mark.parametrize(("field", "message"), [
+    ("findings", "findings"),
+    ("issue", "issue"),
+    ("evidence", "evidence"),
+    ("summary", "summary"),
+])
+def test_oversized_diagnosis_fails_before_gemini_without_truncation(
+    field: str, message: str,
+) -> None:
+    state = _state()
+    if field == "findings":
+        state = state.with_updates(diagnosis_findings=[
+            DiagnosisFinding(issue=f"Issue {number}", evidence="Measured evidence")
+            for number in range(MAX_DIAGNOSIS_FINDINGS + 1)
+        ])
+    elif field == "issue":
+        state = state.with_updates(diagnosis_findings=[DiagnosisFinding(
+            issue="i" * (MAX_DIAGNOSIS_ISSUE_CHARS + 1), evidence="Measured evidence",
+        )])
+    elif field == "evidence":
+        state = state.with_updates(diagnosis_findings=[DiagnosisFinding(
+            issue="Possible overfitting", evidence="e" * (MAX_DIAGNOSIS_EVIDENCE_CHARS + 1),
+        )])
+    else:
+        state = state.with_updates(diagnosis_summary="s" * (MAX_DIAGNOSIS_SUMMARY_CHARS + 1))
+    state = state.with_updates(
+        research_evidence=[ResearchEvidence(source="old", recommendation="old")],
+        research_summary="Old summary", errors=["Diagnosis: unrelated error"],
+    )
+    original = state.model_dump_json()
+    with pytest.raises(ResearchInputError, match=message):
+        research_messages(state, [_source()])
+    factory = MagicMock(side_effect=AssertionError("Gemini must not be called"))
+    result = invoke_research_graph(state, [_source()], client_factory=factory)
+    factory.assert_not_called()
+    assert result.diagnosis_findings == state.diagnosis_findings
+    assert result.diagnosis_summary == state.diagnosis_summary
+    assert result.research_evidence == []
+    assert result.research_summary is None
+    assert len(result.errors) == 2
+    assert result.errors[0] == "Diagnosis: unrelated error"
+    assert result.errors[1].startswith("Research: Diagnosis ")
+    assert message in result.errors[-1]
+    assert state.model_dump_json() == original
+
+
 def test_installed_gemini_prepares_research_schema_offline() -> None:
     config = GeminiConfig(
         api_key=SecretStr("offline-test-only"), model="gemini-3.5-flash-lite",
@@ -164,6 +225,42 @@ def test_unsupported_recommendations_are_rejected(change: dict[str, str]) -> Non
     item = {**_recommendation(), **change}
     with pytest.raises(ResearchValidationError):
         validate_research_report(_report([item]), _state(), [_source()])
+
+
+@pytest.mark.parametrize("recommendation", [
+    "Use early stopping to stop training if validation loss stops improving.",
+    "Apply dropout; if validation loss rises, reduce its rate.",
+    "Add dropout because it could reduce overfitting.",
+    "If overfitting is confirmed, document the result, use dropout.",
+])
+def test_suspected_issue_rejects_conditional_words_outside_proposed_action(
+    recommendation: str,
+) -> None:
+    item = {**_recommendation(), "recommendation": recommendation}
+    with pytest.raises(ResearchValidationError, match="conditional or experimental action"):
+        validate_research_report(_report([item]), _state(), [_source()])
+
+
+@pytest.mark.parametrize("recommendation", [
+    "Consider testing dropout as a regularization option.",
+    "Evaluate dropout in a controlled experiment.",
+    "If overfitting is confirmed, test dropout as a regularization option.",
+    "If overfitting is confirmed, use dropout as a regularization option.",
+])
+def test_suspected_issue_accepts_conditional_or_experimental_action(
+    recommendation: str,
+) -> None:
+    item = {**_recommendation(), "recommendation": recommendation}
+    _, evidence = validate_research_report(_report([item]), _state(), [_source()])
+    assert len(evidence) == 1
+
+
+def test_confirmed_issue_does_not_require_experimental_action() -> None:
+    item = {**_recommendation(), "recommendation": "Add dropout as a regularization option."}
+    _, evidence = validate_research_report(
+        _report([item]), _state(certainty="confirmed"), [_source()]
+    )
+    assert len(evidence) == 1
 
 
 @pytest.mark.parametrize("response", [
