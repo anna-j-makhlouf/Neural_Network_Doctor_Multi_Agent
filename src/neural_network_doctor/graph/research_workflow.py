@@ -33,6 +33,7 @@ from neural_network_doctor.utils.gemini import GeminiConfigurationError, create_
 ERROR_PREFIX = "Research: "
 NO_DIAGNOSIS = "Research needs a diagnosis finding before recommendations can be grounded."
 NO_SOURCES = "No research excerpts were supplied; no research recommendation was generated."
+NO_RETRIEVED_SOURCES = "No relevant research excerpts were retrieved; no research recommendation was generated."
 
 
 def _other_errors(state: DoctorState) -> list[str]:
@@ -40,7 +41,7 @@ def _other_errors(state: DoctorState) -> list[str]:
 
 
 def _other_warnings(state: DoctorState) -> list[str]:
-    return [warning for warning in state.warnings if warning not in (NO_DIAGNOSIS, NO_SOURCES)]
+    return [warning for warning in state.warnings if warning not in (NO_DIAGNOSIS, NO_SOURCES, NO_RETRIEVED_SOURCES)]
 
 
 def _update(state: DoctorState, **changes: object) -> dict[str, object]:
@@ -61,16 +62,30 @@ def make_research_node(
     sources: Sequence[ResearchSource] = (),
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *, debug_api: bool = False,
+    source_provider: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
 ) -> Callable[[DoctorState], dict[str, object]]:
     """Create a research node with a validated source collection."""
-    supplied = validate_sources(sources)
+    manual_sources = validate_sources(sources)
+    if source_provider is not None and manual_sources:
+        raise ValueError("Choose manual research sources or a retrieval provider")
 
     def research_node(state: DoctorState) -> dict[str, object]:
-        if not state.diagnosis_findings or not supplied:
-            explanation = NO_DIAGNOSIS if not state.diagnosis_findings else NO_SOURCES
+        if not state.diagnosis_findings:
             return _update(
-                state,
-                stage="research", research_evidence=[], research_summary=explanation,
+                state, stage="research", research_evidence=[], research_summary=NO_DIAGNOSIS,
+                warnings=[*_other_warnings(state), NO_DIAGNOSIS], errors=_other_errors(state),
+            )
+        if source_provider is not None:
+            try:
+                supplied = validate_sources(source_provider(state))
+            except Exception:
+                return _failure(state, "Research retrieval failed or produced invalid sources.")
+        else:
+            supplied = manual_sources
+        if not supplied:
+            explanation = NO_RETRIEVED_SOURCES if source_provider is not None else NO_SOURCES
+            return _update(
+                state, stage="research", research_evidence=[], research_summary=explanation,
                 warnings=[*_other_warnings(state), explanation], errors=_other_errors(state),
             )
         try:
@@ -119,10 +134,11 @@ def build_research_graph(
     sources: Sequence[ResearchSource] = (),
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *, debug_api: bool = False,
+    source_provider: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
 ) -> CompiledStateGraph:
     """Compile the isolated research workflow."""
     builder = StateGraph(DoctorState)
-    builder.add_node("research_agent", make_research_node(sources, client_factory, debug_api=debug_api))
+    builder.add_node("research_agent", make_research_node(sources, client_factory, debug_api=debug_api, source_provider=source_provider))
     builder.add_edge(START, "research_agent")
     builder.add_edge("research_agent", END)
     return builder.compile()
@@ -133,6 +149,7 @@ def invoke_research_graph(
     sources: Sequence[ResearchSource] = (),
     client_factory: Callable[[], BaseChatModel] = create_gemini_client,
     *, debug_api: bool = False,
+    source_provider: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
 ) -> DoctorState:
     """Validate both state boundaries around the isolated research graph."""
-    return invoke_doctor_graph(initial_state, build_research_graph(sources, client_factory, debug_api=debug_api))
+    return invoke_doctor_graph(initial_state, build_research_graph(sources, client_factory, debug_api=debug_api, source_provider=source_provider))

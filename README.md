@@ -69,12 +69,13 @@ Compares experiment results and determines whether to continue.
 
 Task 1, Tasks 2A–2D, the Task 3 Gemini integration, the isolated Task 4–7
 Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
-four-agent workflow, and Task 9 deterministic Keras inspection are implemented. The repository provides a validated
+four-agent workflow, Task 9 deterministic Keras inspection, and Task 10
+vectorized research retrieval are implemented. The repository provides a validated
 Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-RAG, model modification, training,
+Model modification, training,
 real model evaluation, conditional routing, and memory remain planned.
 
 ## Diagnosis Agent (Task 4)
@@ -158,8 +159,8 @@ The isolated Research Agent accepts `DoctorState.diagnosis_findings`, the
 optional diagnosis summary and optimization objective, and up to four caller
 supplied `ResearchSource` records. Each source has a unique ID, title, original
 reference, and excerpt of at most 1,800 characters. Sources stay outside the
-graph state. Task 10 can pass retrieved records through this same interface;
-Task 5 performs no vector search, embeddings, or document ingestion.
+graph state. Task 10 passes retrieved records through this same interface;
+Task 5 itself performs no vector search, embeddings, or document ingestion.
 
 Gemini receives the diagnosis and supplied excerpts in a bounded JSON payload.
 The research input accepts at most five diagnosis findings, with at most 300
@@ -463,8 +464,83 @@ The demo builds a real **untrained** Keras model, inspects its 833 parameters,
 and separately labels an illustrative history as synthetic. Task 9 does not
 load model files; `.keras` files and arbitrary uploads are outside this API.
 Inspection is metadata, not evidence that a model generalizes or improves.
-Task 10 can add retrieval over external knowledge using the validated state;
+Task 10 adds retrieval over bundled troubleshooting summaries using the validated state;
 autonomous improvement still requires later modification and training tools.
+
+## Vectorized Research Retrieval (Task 10)
+
+Task 10 adds a small, persistent ChromaDB index for the existing Research Agent.
+The bundled corpus contains five **original local summaries**, each linked to
+the relevant official Keras page: [Dropout](https://keras.io/api/layers/regularization_layers/dropout/),
+[regularizers](https://keras.io/api/layers/regularizers/),
+[optimizers](https://keras.io/api/optimizers/),
+[Dense layers](https://keras.io/api/layers/core_layers/dense/), and
+[EarlyStopping](https://keras.io/api/callbacks/early_stopping/).
+These passages are paraphrases, not verbatim quotations from Keras. A Research
+Agent supporting quote must match the **stored local passage** exactly; the
+linked page is its provenance, not the source of that exact wording. The corpus
+states how each technique works, possible use, limits, and why model-specific
+benefit requires measurement. It does not claim any experiment succeeded.
+
+`KnowledgeDocument` validates stable IDs, title, source reference, topic,
+source type, and text. `chunk_document()` builds stable IDs such as
+`keras_dropout_c0`, keeps paragraphs intact, and repeats a short final
+paragraph as overlap when it fits. The default chunk limit is 900 characters
+with up to 180 characters of paragraph overlap; a paragraph too large to fit
+is rejected. Each Chroma record carries its parent ID, title, original
+reference, topic, source type, and exact excerpt. Re-indexing upserts the
+stable IDs and removes stale chunks for the re-indexed document.
+
+The production embedding adapter uses the local CPU model
+`sentence-transformers/all-MiniLM-L6-v2`. The adapter disables remote code and
+loads **only cached model files**; indexing and queries use the same normalized
+vectors. The Chroma collection records embedding model ID and vector dimension
+and refuses an incompatible reopen. The default persistent directory is
+`.chroma/research`, which Git ignores. The default collection is
+`doctor_research`; other collections in the directory are left alone.
+
+`DiagnosisRetriever` forms a bounded query from validated Diagnosis issues,
+summary, and optimization objective. In the integrated graph, retrieval runs
+after Diagnosis. It returns at most four ranked, distinct `ResearchSource`
+records to the existing Research Agent. The current L2 distance threshold is
+1.4 for normalized vectors; it is a heuristic, not a calibrated scientific
+relevance score. No findings, an empty index, or no matching passage produces
+no recommendation and no Research Gemini call. Retrieved text remains
+untrusted data; the existing source-ID, exact-quote, and recommendation checks
+still apply. Validated `ResearchEvidence` then reaches Modification. The
+original manual `research_sources=` path remains available; supply either
+manual sources or `research_retriever=DiagnosisRetriever(store)`.
+
+Run the fully offline interface demonstration and tests:
+
+```bash
+.venv/bin/python scripts/demo_rag.py
+.venv/bin/python -m pytest tests/test_rag_documents.py tests/test_rag_embeddings.py tests/test_rag_store.py tests/test_rag_retrieval.py tests/test_rag_integration.py -q
+```
+
+The default demo uses deterministic **fake vectors** in a temporary Chroma
+directory. It checks ingestion, retrieval, provenance, and schema compatibility;
+it does not establish semantic retrieval quality. It makes no Gemini call or
+embedding-model download.
+
+For an optional local semantic search, manually install the embedding package
+and explicitly download the model once:
+
+```bash
+.venv/bin/python -m pip install 'sentence-transformers>=3,<6'
+.venv/bin/python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu", trust_remote_code=False)'
+.venv/bin/python scripts/demo_rag.py --real-local
+```
+
+The last command refuses to download model files and indexes the five summaries
+in `.chroma/research`. Re-running it safely upserts the same chunks. To rebuild
+from an empty store after an embedding change or database corruption, first
+move `.chroma/research` to a backup path of your choice, then rerun the command;
+the demo will create a new directory. Keep the backup until its contents are
+no longer needed. Actual semantic quality depends on the downloaded model,
+short corpus, query wording, and threshold; it needs manual review against
+representative diagnoses. Task 10 does not add live model evaluation, tool
+calling, training, or autonomous experiments.
 
 ## Shared State (Task 2A)
 

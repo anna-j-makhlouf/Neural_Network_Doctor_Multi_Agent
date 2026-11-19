@@ -248,14 +248,33 @@ Correct factual inspection without model execution or Gemini. Run
 ### Task 10: RAG
 
 Test:
-- Documents are loaded.
-- Embeddings are generated.
-- Vector database stores documents.
-- Relevant documents are retrieved.
-- Empty queries are handled.
+- Five original local summaries retain Keras source references and stable IDs;
+  validation rejects invalid documents, metadata, and oversize paragraphs.
+- Paragraph chunking is deterministic, bounded to the Research excerpt limit,
+  and preserves parent metadata and exact passage text.
+- Fake embeddings provide deterministic offline vectors; a mocked local adapter
+  verifies CPU-only, cache-only, no-remote-code loading, stable dimensions, and
+  a shared document/query model. No test downloads model weights.
+- Chroma persists vectors and metadata, reopens with the same embedding identity,
+  upserts repeated documents, removes stale chunks on re-index, and rejects
+  incompatible models or dimensions and unrelated-collection mixing.
+- Controlled vector rankings place relevant passages first, cap top-k at four,
+  handle ties and duplicates, and return empty results for empty or irrelevant
+  indexes. Invalid source metadata and database failures are sanitized.
+- Diagnosis findings drive retrieval after Diagnosis; retrieved sources reach
+  Research with original IDs and exact excerpts. Source-grounded Research
+  evidence reaches Modification. Missing findings or retrieval failure skip
+  downstream Gemini calls. The manual-source path still works.
+- The offline demo uses fake vectors and temporary Chroma storage. The optional
+  `--real-local` demo requires an explicitly installed and downloaded model;
+  inspect its rankings manually to assess semantic relevance.
 
 Expected result:
-Working vectorized retrieval.
+Working persistent vector retrieval with preserved research grounding. Run
+`.venv/bin/python -m pytest tests/ -q`, `.venv/bin/python scripts/demo_rag.py`,
+the existing integrated/inspection/graph demos, `scripts/verify_setup.py`, and
+`git diff --check`. Real-local semantic retrieval remains unverified until the
+optional model is available locally and its results are reviewed.
 
 ### Task 11: Tool Calling
 

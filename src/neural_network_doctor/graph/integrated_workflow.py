@@ -34,6 +34,7 @@ from neural_network_doctor.graph.research_workflow import (
     ERROR_PREFIX as RESEARCH_ERROR_PREFIX,
     NO_DIAGNOSIS as RESEARCH_NO_DIAGNOSIS,
     NO_SOURCES as RESEARCH_NO_SOURCES,
+    NO_RETRIEVED_SOURCES,
     make_research_node,
 )
 from neural_network_doctor.graph.state import DoctorState, ExecutionTrace
@@ -76,6 +77,8 @@ def _outcome(name: AgentName, update: dict[str, object]) -> tuple[str, str]:
             return "skipped", "no diagnosis findings"
         if _has_value(update, "warnings", RESEARCH_NO_SOURCES):
             return "skipped", "no supplied research sources"
+        if _has_value(update, "warnings", NO_RETRIEVED_SOURCES):
+            return "skipped", "no relevant retrieved research sources"
     if name == "modification":
         if _has_value(update, "warnings", MODIFICATION_NO_DIAGNOSIS):
             return "skipped", "no diagnosis findings"
@@ -115,6 +118,7 @@ def _traced(name: AgentName, node: AgentNode) -> AgentNode:
 def build_integrated_graph(
     research_sources: Sequence[ResearchSource] = (),
     *,
+    research_retriever: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
     diagnosis_client_factory: ClientFactory = create_gemini_client,
     research_client_factory: ClientFactory = create_gemini_client,
     modification_client_factory: ClientFactory = create_gemini_client,
@@ -142,6 +146,7 @@ def build_integrated_graph(
         "research",
         _traced("research", make_research_node(
             research_sources, research_client_factory, debug_api=debug_api,
+            source_provider=research_retriever,
         )),
     )
     builder.add_node(
@@ -168,6 +173,7 @@ def invoke_integrated_graph(
     initial_state: DoctorState | dict[str, object],
     research_sources: Sequence[ResearchSource] = (),
     *,
+    research_retriever: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
     diagnosis_client_factory: ClientFactory = create_gemini_client,
     research_client_factory: ClientFactory = create_gemini_client,
     modification_client_factory: ClientFactory = create_gemini_client,
@@ -180,6 +186,7 @@ def invoke_integrated_graph(
     """Run the fixed graph and validate both state boundaries."""
     graph = build_integrated_graph(
         research_sources,
+        research_retriever=research_retriever,
         diagnosis_client_factory=diagnosis_client_factory,
         research_client_factory=research_client_factory,
         modification_client_factory=modification_client_factory,
