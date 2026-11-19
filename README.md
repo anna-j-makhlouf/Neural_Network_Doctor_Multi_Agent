@@ -67,14 +67,14 @@ Compares experiment results and determines whether to continue.
 
 ## Project Status
 
-Task 1, Tasks 2A–2D, the Task 3 Gemini integration, and the isolated Task 4
-Diagnosis, Task 5 Research, and Task 6 Modification Agents are implemented. The
+Task 1, Tasks 2A–2D, the Task 3 Gemini integration, and the isolated Task 4–7
+Diagnosis, Research, Modification, and Evaluation Agents are implemented. The
 repository provides a validated Pydantic state, deterministic LangGraph
 demonstration, Keras metric normalizers, experiment safety interfaces, and a
 separate Gemini demonstration graph.
 
-Real neural-network inspection, the Evaluation Agent, RAG, model modification, training,
-evaluation, conditional routing, and memory remain planned.
+Real neural-network inspection, RAG, model modification, training,
+real model evaluation, conditional routing, and memory remain planned.
 
 ## Diagnosis Agent (Task 4)
 
@@ -259,6 +259,69 @@ are experimental choices, not known optima. Task 13 must check the real Keras
 model, layer index, optimizer, callbacks, and training setup before applying a
 proposal. Task 8 must invalidate proposals if research evidence is replaced,
 because saved indexes refer to the evidence list at proposal time.
+
+## Evaluation Agent (Task 7)
+
+The isolated Evaluation Agent reads measured `baseline_metrics`, completed
+`experiment_history`, failed attempts, the optimization objective, and the
+attempt budget. Python compares only the selected validation metric. Higher
+`validation_accuracy` is better; lower `validation_loss` is better. It uses
+decimal subtraction from the supplied finite values, so an accuracy change
+from `0.72` to `0.79` is reported as `+0.07`, or `+7` percentage points.
+Equal scores are ties. Candidate selection keeps the baseline or earliest
+better experiment on a tie. Failed attempts have no comparison score and still
+consume attempt budget.
+
+`DoctorState.baseline_protocol` is an optional, backward-compatible
+`ExperimentProtocol` assertion supplied by the caller. A comparison requires
+both this assertion and `experiment_protocol`; `assert_compatible(...)` checks
+the dataset, validation split, objective, epoch budget, seed, and initialization
+policy. Each completed result must carry that same experiment protocol. The
+application does not independently verify how the baseline was trained. If
+the assertion is missing or mismatched, or a started attempt is unresolved,
+the graph skips Gemini, records a clear warning, and does not name a winner.
+
+Python identifies the best **measured** candidate among the baseline and
+eligible completed experiments. It separately identifies the best candidate
+with a supplied model reference. `best_validation_score` and `best_model_ref`
+continue to describe that referenced candidate, as in the existing experiment
+helper. If the best measured result has no model reference, findings say so;
+an older referenced model is retained rather than assigning an invented path.
+Existing best fields that conflict with the comparable records block the
+evaluation. No model path is loaded or checked for existence.
+
+When comparable results exist, Gemini receives only Python-calculated scores,
+differences, outcome labels, the best measured candidate label, and attempt
+counts. It does not receive model paths or raw failure messages. Its structured
+`EvaluationReport` supplies a qualitative interpretation and a suggested
+continue/stop decision. Python verifies the interpretation label and rejects
+numerical, unsupported metric, citation, guaranteed-improvement, or model
+operation claims in Gemini prose. Trusted numeric findings always come from
+Python. If Gemini fails, the graph keeps fresh Python findings and a sanitized
+error, while discarding stale or rejected Gemini text. At the attempt limit,
+the final decision is always `stop`, even if Gemini suggests continuing. With
+missing evidence and attempts remaining, the decision stays `None`; no
+unsupported decision is invented. The graph does not route on that decision
+yet.
+
+The initial evaluation accepts at most twelve recorded attempts in one
+comparison. It uses the selected metric only, so it does not infer tradeoffs
+from other metrics. A single result is a measured difference, not statistical
+proof of general superiority. Task 14 will supply real controlled training
+measurements; Task 15 will use the decision for conditional routing, and Task
+16 will connect repeated experiments. No real model is evaluated in Task 7.
+
+To run the **live** Gemini demo intentionally:
+
+```bash
+.venv/bin/python scripts/demo_evaluation.py
+```
+
+It prints clearly labeled synthetic baseline and experiment scores, verified
+differences, the best measured candidate, findings, decision, and remaining
+budget. Expected output identifies experiment 1 as the best measured candidate
+for the synthetic accuracy example and states that no model was loaded,
+modified, or trained. Automated tests use mocked Gemini responses.
 
 ## Shared State (Task 2A)
 

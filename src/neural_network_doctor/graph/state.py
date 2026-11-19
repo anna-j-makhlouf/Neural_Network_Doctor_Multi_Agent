@@ -143,13 +143,19 @@ class DoctorState(_StateRecord):
     modification_summary: NonEmptyStr | None = None
     evaluation_findings: list[NonEmptyStr] = Field(default_factory=list)
     evaluation_decision: Literal["continue", "stop"] | None = None
+    evaluation_summary: NonEmptyStr | None = None
 
     baseline_metrics: StandardMetrics | None = None
+    # Caller assertion: baseline training followed this protocol. Task 7
+    # requires it for comparison but cannot independently verify the claim.
+    baseline_protocol: ExperimentProtocol | None = None
     experiment_history: list[ExperimentResult] = Field(default_factory=list)
     failed_experiments: list[FailedExperiment] = Field(default_factory=list)
     current_experiment: NonNegativeInt = 0
     max_experiments: PositiveInt = 3
     experiment_protocol: ExperimentProtocol | None = None
+    # Best retained candidate with a supplied model reference; an unreferenced
+    # measured winner is described separately by the Evaluation Agent.
     best_model_ref: NonEmptyStr | None = None
     best_validation_score: FiniteFloat | None = None
 

@@ -160,13 +160,27 @@ Gemini call; offline tests do not establish model compatibility or improvement.
 ### Task 7: Evaluation Agent
 
 Test:
-- Improved validation score.
-- Worse validation score.
-- Equal scores.
-- Missing experiment results.
+- Exact accuracy and loss differences, direction, regressions, ties, multiple
+  completed experiments, failed attempts, and stable best-candidate selection.
+- Explicit baseline protocol assertion, matching dataset, split, objective,
+  epoch budget, seed, and initialization; reject missing or mismatched evidence.
+- Separate best measured candidate from best referenced model, including a
+  winning result without a model reference and inconsistent prior best fields.
+- No Gemini call for missing baseline, objective, completed results, or
+  comparable protocol; pending attempts and exhausted budgets.
+- Structured interpretation validation, unsupported numerical and metric
+  claims, deterministic stop override, provider failures, retries, stale-text
+  clearing, and preservation of upstream and experiment state.
+- Mocked demo and offline installed Gemini JSON-schema preparation; all Task
+  1–6 regressions, placeholder graph demo, and setup verifier.
 
 Expected result:
-Correct comparison and justified decisions.
+Python-verified comparisons and bounded Gemini interpretation without model
+training. Run `.venv/bin/python -m pytest tests/ -v`,
+`.venv/bin/python scripts/demo_graph.py`, and
+`.venv/bin/python scripts/verify_setup.py`. Run
+`.venv/bin/python scripts/demo_evaluation.py` only for a deliberate live call;
+the demo numbers are synthetic.
 
 ### Task 8: Agent Integration
 
