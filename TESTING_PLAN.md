@@ -392,14 +392,52 @@ weight and compilation policies and no performance claim. Run
 ### Task 14: Training Engine
 
 Test:
-- Model trains on a small dataset.
-- Metrics are recorded.
-- Training settings are reproducible.
-- Model is saved.
-- Training failures are handled.
+- `prepare_training_data` accepts bounded, finite numeric classification
+  arrays with sparse contiguous integer labels, creates reproducible disjoint
+  train/validation indices, and detects changed arrays, indices, or SHA-256
+  fingerprints. Reject invalid shapes, labels, nonfinite values, and excess
+  samples, features, classes, or bytes.
+- `TrainingConfig` strictly bounds epochs, batch size, seed, split references,
+  objective, initialization, shuffle, and optional deterministic execution.
+  Protocols include the actual data fingerprint and settings needed to compare
+  the two runs; mismatched configurations are rejected before training.
+- A tiny real Keras baseline and Task 13 candidate both call `fit()` and
+  `evaluate(return_dict=True)` on the **same** verified validation split.
+  Check measured history, actual epoch count, normalized finite accuracy/loss,
+  fresh optimizer state, source-model preservation, and supported label/loss
+  compatibility. No production path supplies hardcoded metrics.
+- Compatible candidates start from the baseline's fresh initial weights;
+  width changes use explicit fresh initialization. Reject unsupported
+  `continue_weights` and incompatible L2 total-loss comparisons. Attach only
+  validated `EarlyStopping` callbacks and record actual epochs separately
+  from the maximum budget.
+- A successful baseline and candidate save distinct `.keras` files plus
+  bounded metadata, verify safe reload, and produce exactly one measured
+  `ExperimentResult`. Started candidate failures create a `FailedExperiment`
+  and no completed score; baseline failures do not consume an attempt.
+  Exhausted budgets block new training. Unsafe paths, symlinks, collisions,
+  sensitive or raw-data metadata, and partial saves fail safely.
+- The resulting `DoctorState` passes serialization and the existing Python
+  `assess_evaluation()` comparison. Scores and outcome labels come from Python;
+  no Gemini call or autonomous experiment loop is started.
+- The offline demo loads bundled digits, uses fixed scaling and a verified
+  1,437/360 split, trains a real baseline and one validated learning-rate
+  candidate, prints actual measured differences (including a worse outcome
+  when observed), and records real saved artifacts without any API call.
 
 Expected result:
-Real training and evaluation results.
+Real, reproducible local measurements and saved models with a comparable
+protocol, without a guaranteed improvement. Run
+`.venv/bin/python -m pytest tests/ -q`,
+`.venv/bin/python scripts/demo_training.py`,
+`.venv/bin/python scripts/demo_model_modification.py`,
+`.venv/bin/python scripts/demo_structured_outputs.py`,
+`.venv/bin/python scripts/demo_inspection.py`,
+`.venv/bin/python scripts/demo_integrated.py`,
+`.venv/bin/python scripts/demo_tool_calling.py`,
+`.venv/bin/python scripts/demo_rag.py`,
+`.venv/bin/python scripts/demo_graph.py`,
+`.venv/bin/python scripts/verify_setup.py`, and `git diff --check`.
 
 ### Task 15: Conditional Routing
 

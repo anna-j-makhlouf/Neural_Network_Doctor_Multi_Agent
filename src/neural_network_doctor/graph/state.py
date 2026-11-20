@@ -88,6 +88,12 @@ class ExperimentProtocol(_StateRecord):
     training_epochs: PositiveInt
     random_seed: NonNegativeInt | None = None
     initialization: Literal["from_scratch", "continue_weights"]
+    # Task 14 sets these explicitly. Defaults preserve earlier recorded
+    # protocol shapes while equality still detects mismatched controlled runs.
+    batch_size: PositiveInt | None = None
+    shuffle: StrictBool | None = None
+    deterministic_execution: StrictBool | None = None
+    data_fingerprint: NonEmptyStr | None = None
 
     def assert_compatible(self, other: ExperimentProtocol) -> None:
         if self != other:

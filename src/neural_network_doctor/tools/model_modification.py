@@ -308,6 +308,47 @@ def _same_learning_rate(left: float, right: float) -> bool:
     return math.isclose(left, right, rel_tol=1e-7, abs_tol=1e-9)
 
 
+def build_fresh_supported_clone(
+    original_model: tf.keras.Model, *,
+    compilation_spec: CompilationSpec | None = None,
+) -> tf.keras.Sequential:
+    """Rebuild a supported model without copying weights or optimizer state.
+
+    Task 14 seeds Keras before calling this factory. Only validated built-in
+    layers, initializers, loss, metrics, and optimizer settings are rebuilt.
+    """
+    inspection, input_features, _ = _validate_model(original_model)
+    try:
+        plan = _compile_plan(original_model, compilation_spec)
+        _check_classifier(plan, original_model)
+        clone = tf.keras.Sequential(
+            [tf.keras.Input(shape=(input_features,)), *[
+                _clone_layer(layer) for layer in original_model.layers
+            ]],
+            name=f"{original_model.name}_fresh_baseline",
+        )
+        clone.compile(
+            optimizer=plan.optimizer_class.from_config(dict(plan.optimizer_config)),
+            loss=plan.loss, metrics=list(plan.metrics),
+            run_eagerly=False, steps_per_execution=1, jit_compile=False,
+        )
+        rebuilt = inspect_model(clone)
+    except ModelModificationError:
+        raise
+    except Exception:
+        raise ModelModificationError("Fresh model reconstruction failed.") from None
+    if (
+        not clone.built or rebuilt.input_shape != inspection.input_shape
+        or rebuilt.output_shape != inspection.output_shape
+        or rebuilt.total_parameters != inspection.total_parameters
+        or any(new is old for new in clone.layers for old in original_model.layers)
+        or any(new is old for new in clone.weights for old in original_model.weights)
+        or clone.optimizer is getattr(original_model, "optimizer", None)
+    ):
+        raise ModelModificationError("Fresh model failed independence or shape validation.")
+    return clone
+
+
 def apply_model_modification(
     original_model: tf.keras.Model,
     proposal: ModificationProposal,

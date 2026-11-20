@@ -71,15 +71,89 @@ Task 1, Tasks 2A–2D, the Task 3 Gemini integration, the isolated Task 4–7
 Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
 four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
 research retrieval, Task 11 read-only LangChain tool calling, Task 12
-structured-output consolidation, and the Task 13 Keras modification engine
-are implemented.
-The repository provides a validated
-Pydantic state, deterministic LangGraph demonstration, Keras metric
+structured-output consolidation, the Task 13 Keras modification engine, and
+the Task 14 controlled training engine are implemented. The repository
+provides a validated Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-Model training, real model evaluation, conditional routing, and memory remain
-planned.
+Conditional routing, autonomous improvement, and memory remain planned.
+
+## Real Keras Training and Evaluation (Task 14)
+
+`src/neural_network_doctor/tools/training_data.py` takes one trusted, numeric
+classification dataset and creates a deterministic train/validation split.
+It stores detached arrays outside `DoctorState`, checks sparse integer labels,
+finite features, shape and memory bounds, and binds the actual rows and ordered
+split indices to SHA-256 fingerprints. Baseline and candidate receive those
+same prepared arrays. This initial preparation path does not fit scalers or
+encoders. The demo uses a fixed division by 16, which learns nothing from the
+validation set. Future learned preprocessing will need a train-only fit before
+it can be added to this comparison. The demo does not load a separate final
+test set.
+
+`run_controlled_experiment(...)` in `model_training.py` accepts a source model,
+a state-backed validated proposal, prepared data, a strict `TrainingConfig`,
+and an application-chosen artifact directory. It rebuilds an independent
+**fresh** baseline from the source template, uses Task 13 to create one
+candidate from that fresh starting point, then calls real Keras `fit()` and
+`evaluate(return_dict=True)` for both. Compatible candidate layers start with
+the same fresh weights as the baseline. A width change requires fresh weights
+because its tensor shapes differ. The source model is neither trained nor
+changed. Baseline and candidate share the dataset, validation rows, maximum
+epoch and batch budgets, seed policy, objective, and split fingerprint.
+The initial engine accepts only `from_scratch`; it rejects `continue_weights`
+and any pre-existing experiment history. Seed and protocol metadata support
+reproduction, but exact scores can vary across TensorFlow versions and
+hardware.
+
+Keras results pass the existing metric normalizers. The engine records actual
+training history, completed epoch counts, training and validation metrics,
+and a measured baseline in `DoctorState`. It increments the attempt count
+only when the candidate attempt begins. A successful saved candidate produces
+one `ExperimentResult`; a started failure produces a `FailedExperiment` and
+no fabricated score. Baseline failure raises before an attempt starts. The
+returned `EvaluationAssessment` uses the existing deterministic Python
+comparison logic; Gemini never computes the scores or winner. The Task 13
+`EarlyStopping` callback is attached to candidate training when selected, and
+the actual epoch count remains distinct from the maximum budget. Since Keras
+L2 penalties can change the meaning of total loss, an L2 proposal with a
+`validation_loss` optimization objective is rejected in this initial engine.
+Training accuracy and loss in a run's metric record describe its final logged
+epoch; validation metrics come from a separate evaluation of the resulting
+model, including any weights restored by EarlyStopping.
+
+`TrainingConfig` bounds each run to 1–20 epochs and a batch size of 1–256.
+Prepared datasets are limited to 5,000 samples, 4,096 features, 100 classes,
+and 64 MB; models retain Task 13's 1,000,000-parameter cap. The engine runs
+one baseline and one candidate per explicit call, with no automatic loop.
+`training_persistence.py` saves each trained model in native `.keras` format
+with bounded JSON metadata containing the protocol, measured metrics and
+history, compilation settings, modification, and TensorFlow/Keras versions.
+It creates unique run directories under a caller-controlled output root,
+checks paths and metadata, reloads each saved model in Keras safe mode, and
+publishes a model reference only after verification. Generated artifacts are
+ignored by Git; neither raw dataset rows nor API keys enter metadata.
+
+Run the **offline** real-training demonstration:
+
+```bash
+.venv/bin/python scripts/demo_training.py
+```
+
+It loads scikit-learn's bundled handwritten digits, scales pixels by a fixed
+factor, and uses a seeded 1,437-row training / 360-row validation split. A
+small `Dense(32) -> Dense(16) -> Dense(10)` softmax classifier and one
+scientifically validated learning-rate proposal run for at most five epochs
+each. The proposal's research text is an explicitly labeled local fixture,
+not a retrieved citation. Output prints **measured** baseline and candidate
+accuracy and loss, actual epoch counts, the score difference and outcome,
+protocol, saved paths under ignored `artifacts/task14_demo/`, and source-model
+preservation. Values may differ between runs; the candidate can perform
+worse. This is one controlled validation comparison, not evidence of general
+superiority. No dataset download or Gemini call occurs. Task 15 can route on
+measured outcomes; Task 16 must define repeated experiment and best-model
+retention behavior.
 
 ## Keras Model Modification Engine (Task 13)
 
@@ -141,7 +215,7 @@ documents compilation. The [Dropout layer](https://keras.io/api/layers/regulariz
 [L2 regularizer](https://keras.io/api/layers/regularizers/), and
 [EarlyStopping callback](https://keras.io/api/callbacks/early_stopping/)
 describe the Keras components used here. A prepared callback has not stopped
-training or restored weights; those effects require a future training run.
+training or restored weights; those effects require a Task 14 training run.
 
 Run the local CPU-compatible demonstration:
 
@@ -155,10 +229,10 @@ applies each separately. It prints real candidate layer chains, parameter
 counts, the weight and compilation policies, and an invalid-rate rejection.
 It checks that the original architecture, weights, optimizer, and learning
 rate remain unchanged. **Models were modified but NOT trained or evaluated.**
-No Gemini call, dataset download, fit, or evaluation is performed. Task 14
-must choose a compatible dataset and baseline protocol, train the candidate
-under controlled conditions, and measure validation performance before an
-experiment can be recorded or compared.
+No Gemini call, dataset download, fit, or evaluation is performed by this
+script. The separate Task 14 training engine supplies a compatible dataset
+and baseline protocol, trains a candidate, and measures validation performance
+before recording an experiment.
 
 ## Structured Output Contracts (Task 12)
 
@@ -453,7 +527,7 @@ yet.
 The initial evaluation accepts at most twelve recorded attempts in one
 comparison. It uses the selected metric only, so it does not infer tradeoffs
 from other metrics. A single result is a measured difference, not statistical
-proof of general superiority. Task 14 will supply real controlled training
+proof of general superiority. Task 14 supplies real controlled training
 measurements; Task 15 will use the decision for conditional routing, and Task
 16 will connect repeated experiments. No real model is evaluated in Task 7.
 
@@ -609,7 +683,8 @@ and separately labels an illustrative history as synthetic. Task 9 does not
 load model files; `.keras` files and arbitrary uploads are outside this API.
 Inspection is metadata, not evidence that a model generalizes or improves.
 Task 10 adds retrieval over bundled troubleshooting summaries using the validated state;
-autonomous improvement still requires later modification and training tools.
+autonomous improvement still requires later conditional routing and repeated
+experiment management.
 
 ## Vectorized Research Retrieval (Task 10)
 
@@ -829,24 +904,22 @@ reference remains best when a new result is worse. An improved result without
 a model reference stays in history but cannot replace the retained model.
 
 `ExperimentProtocol` stores separate dataset and validation-split references,
-the optimization objective, training epoch budget, optional random seed, and `from_scratch` or
-`continue_weights` initialization. `assert_compatible(...)` compares all of
-these fields. When `DoctorState.experiment_protocol` is configured, recorded
-results must include an identical protocol. This is a comparison safeguard,
-not a training implementation.
+an optional actual-data fingerprint, the objective, epoch and batch budgets,
+seed, shuffle and deterministic settings, and `from_scratch` or
+`continue_weights` initialization. `assert_compatible(...)` compares these
+fields. When `DoctorState.experiment_protocol` is configured, recorded results
+must include an identical protocol. Task 14 now fills these fields from its
+verified split and real training run; other callers must still provide honest
+provenance.
 
 `ModelCapabilities` and `validate_supported_modification(...)` in
-`src/neural_network_doctor/utils/capabilities.py` define the initial support
-boundary. The first version targets single-input, single-output Keras
-classification models without custom layers. The planned modification
-categories are learning rate, dropout, L2, layer width, and early stopping.
-The policy admits learning rate and early stopping proposals for supported
-Sequential or simple Functional models. It admits dropout, L2, and layer width
-proposals only for dense Sequential models. These modifications are not yet
-implemented. Subclassed models, arbitrary custom layers, and complex
-multi-input or multi-output models are outside this boundary. The interface
-checks declared capabilities only; trusted inspection and actual modification
-are later tasks.
+`src/neural_network_doctor/utils/capabilities.py` remain an early declared
+capability check. Their possible categories include learning rate, dropout,
+L2, layer width, and early stopping. The actual Task 13 execution boundary is
+narrower: it inspects a built, supported Dense/Dropout Sequential model and
+revalidates the exact proposal. Task 14 then trains only a candidate that
+passes that real-model boundary. A declared capability alone does not prove a
+particular model can be modified or trained.
 
 ## Placeholder Graph (Task 2B)
 

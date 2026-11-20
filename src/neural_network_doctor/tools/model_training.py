@@ -1,0 +1,452 @@
+"""One bounded, measured baseline/candidate experiment using real Keras calls.
+
+The source model is a template: this module rebuilds a fresh baseline, creates
+one Task 13 candidate from the same starting point, then fits and evaluates
+both on one verified split. It does not choose modifications or call an LLM.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+import tensorflow as tf
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
+
+from neural_network_doctor.agents.evaluation import EvaluationAssessment, assess_evaluation
+from neural_network_doctor.graph.experiments import record_failed_experiment, start_experiment
+from neural_network_doctor.graph.state import (
+    DoctorState, ExperimentProtocol, ExperimentResult, ModificationProposal,
+    NonEmptyStr, OptimizationObjective,
+)
+from neural_network_doctor.tools.model_inspection import inspect_model
+from neural_network_doctor.tools.model_modification import (
+    CompilationSettings, CompilationSpec, MAX_MODEL_PARAMETERS,
+    ModelModificationError, ModelModificationResult,
+    apply_model_modification, build_fresh_supported_clone,
+)
+from neural_network_doctor.tools.training_data import (
+    PreparedTrainingData, verify_prepared_training_data,
+)
+from neural_network_doctor.tools.training_persistence import (
+    TrainingPersistenceError, save_training_artifact,
+)
+from neural_network_doctor.utils.metrics import (
+    MetricHistory, StandardMetrics, normalize_keras_evaluation, normalize_keras_history,
+)
+
+
+class ModelTrainingError(ValueError):
+    """Safe failure reason for preparation, baseline, or a training run."""
+
+    def __init__(self, code: str, safe_reason: str) -> None:
+        self.code = code
+        self.safe_reason = safe_reason
+        super().__init__(safe_reason)
+
+
+class TrainingConfig(BaseModel):
+    """One controlled, small local comparison; only from-scratch is supported."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    epochs: StrictInt = Field(ge=1, le=20)
+    batch_size: StrictInt = Field(ge=1, le=256)
+    seed: StrictInt = Field(ge=0, le=2**31 - 1)
+    dataset_ref: NonEmptyStr
+    validation_split_ref: NonEmptyStr
+    objective: OptimizationObjective
+    initialization: Literal["from_scratch"] = "from_scratch"
+    shuffle: StrictBool = False
+    deterministic: StrictBool = False
+
+
+@dataclass(frozen=True)
+class TrainingRun:
+    model: tf.keras.Sequential
+    history: MetricHistory
+    metrics: StandardMetrics
+    epochs_completed: int
+    max_epochs: int
+    dataset_ref: str
+    validation_split_ref: str
+    data_fingerprint: str
+    seed: int
+    initialization: Literal["from_scratch"]
+    architecture_summary: str
+    parameter_count: int
+    compilation: CompilationSettings
+    batch_size: int
+    shuffle: bool
+    deterministic: bool
+    elapsed_seconds: float
+    model_ref: str
+
+
+@dataclass(frozen=True)
+class TrainingExperimentOutcome:
+    baseline: TrainingRun
+    candidate: TrainingRun | None
+    state: DoctorState
+    assessment: EvaluationAssessment | None
+    error: str | None
+
+
+def _protocol(config: TrainingConfig, data: PreparedTrainingData) -> ExperimentProtocol:
+    return ExperimentProtocol(
+        dataset_ref=config.dataset_ref,
+        validation_split_ref=config.validation_split_ref,
+        optimization_objective=config.objective,
+        training_epochs=config.epochs,
+        random_seed=config.seed,
+        initialization=config.initialization,
+        batch_size=config.batch_size,
+        shuffle=config.shuffle,
+        deterministic_execution=config.deterministic,
+        data_fingerprint=data.data_fingerprint,
+    )
+
+
+def _seed(seed: int, deterministic: bool) -> None:
+    try:
+        tf.keras.utils.set_random_seed(seed)
+        if deterministic:
+            tf.config.experimental.enable_op_determinism()
+    except Exception:
+        raise ModelTrainingError("seed", "TensorFlow random-seed setup failed.") from None
+
+
+def _verify_data(data: PreparedTrainingData, config: TrainingConfig) -> None:
+    if type(data) is not PreparedTrainingData:
+        raise ModelTrainingError("data", "A prepared, verified dataset is required.")
+    try:
+        verify_prepared_training_data(data)
+    except Exception:
+        raise ModelTrainingError("data", "Prepared dataset failed integrity validation.") from None
+    if (
+        config.dataset_ref != data.dataset_ref
+        or config.validation_split_ref != data.validation_split_ref
+        or config.seed != data.seed
+    ):
+        raise ModelTrainingError("split", "Training configuration does not match the verified dataset split.")
+    if len(data.x_train) < 2 or len(data.x_val) < 1:
+        raise ModelTrainingError("data", "Both training and validation splits are required.")
+
+
+def _labels_for_loss(
+    data: PreparedTrainingData, loss: str, output_units: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    if loss == "binary_crossentropy":
+        if data.class_count != 2 or output_units != 1:
+            raise ModelTrainingError("labels", "Binary loss requires two classes and one output unit.")
+        return data.y_train.astype(np.float32), data.y_val.astype(np.float32)
+    if data.class_count != output_units or output_units < 2:
+        raise ModelTrainingError("labels", "Class count does not match the model output dimension.")
+    if loss == "sparse_categorical_crossentropy":
+        return data.y_train, data.y_val
+    if loss == "categorical_crossentropy":
+        eye = np.eye(data.class_count, dtype=np.float32)
+        return eye[data.y_train], eye[data.y_val]
+    raise ModelTrainingError("loss", "Unsupported classification loss.")
+
+
+def _settings(model: tf.keras.Sequential, source: Literal["original_model", "explicit_specification"]) -> CompilationSettings:
+    config = model.get_compile_config()
+    metrics = config.get("metrics") or []
+    return CompilationSettings(
+        optimizer=type(model.optimizer).__name__, loss=config["loss"],
+        metrics=tuple(metrics), learning_rate=float(model.optimizer.learning_rate.numpy()),
+        source=source,
+    )
+
+
+def _recorded_metrics(
+    raw_history: object, raw_evaluation: object, objective: OptimizationObjective,
+) -> tuple[MetricHistory, StandardMetrics, int]:
+    try:
+        history = normalize_keras_history(raw_history)
+        validation = normalize_keras_evaluation(raw_evaluation)
+        if history.training_loss is None or history.validation_loss is None:
+            raise ValueError("Training and validation loss were not measured")
+        count = len(history.training_loss)
+        metrics = StandardMetrics.model_validate({
+            **validation.model_dump(mode="python", exclude_none=True),
+            "training_loss": history.training_loss[-1],
+            "training_accuracy": (
+                history.training_accuracy[-1] if history.training_accuracy is not None else None
+            ),
+        })
+        if getattr(metrics, objective.metric_name) is None:
+            raise ValueError("The selected objective metric was not measured")
+        return history, metrics, count
+    except (ValidationError, TypeError, ValueError, IndexError):
+        raise ModelTrainingError("metrics", "Keras did not provide valid measured metrics or history.") from None
+
+
+def _fit_and_measure(
+    model: tf.keras.Sequential, data: PreparedTrainingData,
+    config: TrainingConfig, *, callbacks: tuple[tf.keras.callbacks.Callback, ...],
+) -> tuple[MetricHistory, StandardMetrics, int, float]:
+    if not model.built or not model.compiled or model.count_params() > MAX_MODEL_PARAMETERS:
+        raise ModelTrainingError("model", "Model is unbuilt, uncompiled, or exceeds the parameter limit.")
+    if model.input_shape != (None, data.x_train.shape[1]):
+        raise ModelTrainingError("shape", "Model input dimension differs from the verified dataset.")
+    if len(callbacks) > 1 or any(type(item) is not tf.keras.callbacks.EarlyStopping for item in callbacks):
+        raise ModelTrainingError("callbacks", "Only one validated EarlyStopping callback is supported.")
+    y_train, y_val = _labels_for_loss(data, model.get_compile_config()["loss"], model.output_shape[-1])
+    if int(model.optimizer.iterations.numpy()) != 0:
+        raise ModelTrainingError("optimizer", "Training requires a fresh optimizer state.")
+    _verify_data(data, config)
+    _seed(config.seed, config.deterministic)
+    started = time.perf_counter()
+    try:
+        fitted = model.fit(
+            data.x_train, y_train,
+            validation_data=(data.x_val, y_val),
+            epochs=config.epochs, batch_size=config.batch_size,
+            shuffle=config.shuffle, callbacks=[tf.keras.callbacks.TerminateOnNaN(), *callbacks],
+            verbose=0,
+        )
+        raw_evaluation = model.evaluate(
+            data.x_val, y_val, batch_size=config.batch_size,
+            return_dict=True, verbose=0,
+        )
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception:
+        raise ModelTrainingError("fit", "Keras training or validation evaluation failed.") from None
+    elapsed = time.perf_counter() - started
+    history, metrics, count = _recorded_metrics(fitted, raw_evaluation, config.objective)
+    if not 1 <= count <= config.epochs:
+        raise ModelTrainingError("epochs", "Keras reported an invalid completed-epoch count.")
+    return history, metrics, count, elapsed
+
+
+def _metadata(
+    role: Literal["baseline", "candidate"], model: tf.keras.Sequential,
+    history: MetricHistory, metrics: StandardMetrics, epochs_completed: int,
+    elapsed_seconds: float, data: PreparedTrainingData, config: TrainingConfig,
+    compilation: CompilationSettings, modification: ModelModificationResult | None,
+) -> dict[str, object]:
+    inspection = inspect_model(model)
+    return {
+        "role": role,
+        "dataset_ref": data.dataset_ref,
+        "data_fingerprint": data.data_fingerprint,
+        "validation_split_ref": data.validation_split_ref,
+        "train_samples": len(data.x_train),
+        "validation_samples": len(data.x_val),
+        "objective": config.objective.model_dump(mode="json"),
+        "seed": config.seed,
+        "max_epochs": config.epochs,
+        "epochs_completed": epochs_completed,
+        "batch_size": config.batch_size,
+        "shuffle": config.shuffle,
+        "deterministic": config.deterministic,
+        "initialization": config.initialization,
+        "architecture_summary": inspection.architecture_summary,
+        "parameter_count": inspection.total_parameters,
+        "compilation": {
+            "optimizer": compilation.optimizer, "loss": compilation.loss,
+            "metrics": list(compilation.metrics),
+            "learning_rate": compilation.learning_rate, "source": compilation.source,
+        },
+        "modification": (
+            {"kind": modification.kind, "parameters": modification.parameters,
+             "weight_policy": modification.weight_policy,
+             "change_description": modification.change_description}
+            if modification else None
+        ),
+        "validation_metrics": metrics.model_dump(mode="json", exclude_none=True),
+        "training_history": history.model_dump(mode="json", exclude_none=True),
+        "elapsed_seconds": elapsed_seconds,
+        "tensorflow_version": tf.__version__,
+        "keras_version": tf.keras.__version__,
+    }
+
+
+def _save_run(
+    model: tf.keras.Sequential, history: MetricHistory, metrics: StandardMetrics,
+    count: int, elapsed: float, data: PreparedTrainingData, config: TrainingConfig,
+    output_dir: Path, run_id: str, role: Literal["baseline", "candidate"],
+    compilation: CompilationSettings, modification: ModelModificationResult | None,
+) -> TrainingRun:
+    inspection = inspect_model(model)
+    metadata = _metadata(
+        role, model, history, metrics, count, elapsed, data, config, compilation, modification,
+    )
+    try:
+        model_ref = save_training_artifact(model, metadata, output_dir=output_dir, run_id=run_id)
+    except TrainingPersistenceError:
+        raise ModelTrainingError("save", "A trained model artifact could not be saved and verified.") from None
+    return TrainingRun(
+        model=model, history=history, metrics=metrics, epochs_completed=count,
+        max_epochs=config.epochs, dataset_ref=data.dataset_ref,
+        validation_split_ref=data.validation_split_ref,
+        data_fingerprint=data.data_fingerprint, seed=config.seed,
+        initialization=config.initialization,
+        architecture_summary=inspection.architecture_summary,
+        parameter_count=inspection.total_parameters, compilation=compilation,
+        batch_size=config.batch_size, shuffle=config.shuffle,
+        deterministic=config.deterministic, elapsed_seconds=elapsed, model_ref=model_ref,
+    )
+
+
+def run_controlled_experiment(
+    source_model: tf.keras.Model,
+    proposal: ModificationProposal,
+    *,
+    state: DoctorState,
+    data: PreparedTrainingData,
+    config: TrainingConfig,
+    output_dir: Path,
+    compilation_spec: CompilationSpec | None = None,
+) -> TrainingExperimentOutcome:
+    """Train one fresh baseline and one validated candidate on the same split.
+
+    Baseline failure raises before an attempt is started. A candidate failure
+    after the attempt starts returns a state with one FailedExperiment and no
+    completed result. The source model is never trained or modified.
+    """
+    if type(state) is not DoctorState or type(config) is not TrainingConfig:
+        raise ModelTrainingError("config", "Validated state and training configuration are required.")
+    try:
+        state = DoctorState.model_validate_json(state.model_dump_json(warnings="error"))
+    except Exception:
+        raise ModelTrainingError("state", "Experiment state failed validation.") from None
+    if state.current_experiment >= state.max_experiments:
+        raise ModelTrainingError("budget", "The experiment attempt budget is exhausted.")
+    if (
+        state.current_experiment or state.baseline_metrics is not None
+        or state.experiment_history or state.best_model_ref is not None
+        or state.best_validation_score is not None
+    ):
+        raise ModelTrainingError("protocol", "This initial engine requires a fresh baseline and one new candidate attempt.")
+    _verify_data(data, config)
+    if state.dataset_ref is not None and state.dataset_ref != data.dataset_ref:
+        raise ModelTrainingError("data", "State dataset reference differs from the verified data.")
+    if state.optimization_objective is not None and state.optimization_objective != config.objective:
+        raise ModelTrainingError("objective", "State objective differs from the training objective.")
+    if proposal.kind == "l2" and config.objective.metric_name == "validation_loss":
+        raise ModelTrainingError("comparison", "L2 total validation loss is not comparable with an unregularized baseline.")
+    protocol = _protocol(config, data)
+    if state.experiment_protocol is not None:
+        try:
+            state.experiment_protocol.assert_compatible(protocol)
+        except ValueError:
+            raise ModelTrainingError("protocol", "Configured experiment protocol is incompatible.") from None
+    if state.baseline_protocol is not None:
+        raise ModelTrainingError("protocol", "A preexisting baseline protocol cannot be replaced in this initial engine.")
+    try:
+        _seed(config.seed, config.deterministic)
+        baseline_model = build_fresh_supported_clone(
+            source_model, compilation_spec=compilation_spec,
+        )
+        if baseline_model.count_params() > MAX_MODEL_PARAMETERS:
+            raise ModelModificationError("Baseline exceeds the parameter limit.")
+        if config.objective.metric_name == "validation_accuracy" and not (
+            baseline_model.get_compile_config().get("metrics") or []
+        ):
+            raise ModelModificationError("Accuracy objective requires a measured accuracy metric.")
+        _seed(config.seed, config.deterministic)
+        candidate_modification = apply_model_modification(
+            baseline_model, proposal, state=state, compilation_spec=None,
+        )
+    except (ModelModificationError, ModelTrainingError):
+        raise ModelTrainingError("modification", "The source model or proposed candidate is unsupported.") from None
+    if candidate_modification.weight_policy not in (
+        "copied_compatible_weights", "fresh_initialization"
+    ) or candidate_modification.model is baseline_model:
+        raise ModelTrainingError("initialization", "Candidate initialization policy is unsupported.")
+    if proposal.kind == "layer_width" and candidate_modification.weight_policy != "fresh_initialization":
+        raise ModelTrainingError("initialization", "A width change requires fresh initialization.")
+    if proposal.kind != "layer_width" and candidate_modification.weight_policy != "copied_compatible_weights":
+        raise ModelTrainingError("initialization", "Compatible candidate weights were not copied from the fresh baseline.")
+    if any(
+        not np.array_equal(left, right)
+        for left, right in zip(baseline_model.get_weights(), candidate_modification.model.get_weights())
+    ) and candidate_modification.weight_policy == "copied_compatible_weights":
+        raise ModelTrainingError("initialization", "Candidate initial weights differ from the fresh baseline.")
+    _labels_for_loss(data, candidate_modification.compilation.loss, candidate_modification.model.output_shape[-1])
+    _labels_for_loss(data, baseline_model.get_compile_config()["loss"], baseline_model.output_shape[-1])
+    baseline_compilation = _settings(
+        baseline_model, "explicit_specification" if compilation_spec is not None else "original_model"
+    )
+    uid = uuid.uuid4().hex[:12]
+    try:
+        base_history, base_metrics, base_count, base_elapsed = _fit_and_measure(
+            baseline_model, data, config, callbacks=(),
+        )
+        baseline = _save_run(
+            baseline_model, base_history, base_metrics, base_count, base_elapsed,
+            data, config, output_dir, f"baseline-{uid}", "baseline", baseline_compilation, None,
+        )
+    except ModelTrainingError:
+        raise
+    except KeyboardInterrupt:
+        raise ModelTrainingError("interrupted", "Baseline training was interrupted.") from None
+    except SystemExit:
+        raise
+    except Exception:
+        raise ModelTrainingError("baseline", "Baseline training or recording failed.") from None
+    baseline_state = state.with_updates(
+        dataset_ref=data.dataset_ref,
+        model_ref=baseline.model_ref,
+        architecture_summary=baseline.architecture_summary,
+        training_history=baseline.history,
+        evaluation_metrics=baseline.metrics,
+        optimization_objective=config.objective,
+        baseline_metrics=baseline.metrics,
+        baseline_protocol=protocol,
+        experiment_protocol=protocol,
+        stage="training",
+    )
+    try:
+        started = baseline_state.with_updates(**start_experiment(baseline_state))
+    except ValueError:
+        raise ModelTrainingError("budget", "A candidate attempt could not be started.") from None
+    try:
+        _verify_data(data, config)
+        candidate_model = candidate_modification.model
+        cand_history, cand_metrics, cand_count, cand_elapsed = _fit_and_measure(
+            candidate_model, data, config, callbacks=candidate_modification.callbacks,
+        )
+        candidate = _save_run(
+            candidate_model, cand_history, cand_metrics, cand_count, cand_elapsed,
+            data, config, output_dir, f"experiment-001-{uid}", "candidate",
+            candidate_modification.compilation, candidate_modification,
+        )
+        result = ExperimentResult(
+            experiment_number=started.current_experiment,
+            validation_metrics=candidate.metrics,
+            model_ref=candidate.model_ref,
+            protocol=protocol,
+        )
+        final_state = started.with_updates(
+            experiment_history=[*started.experiment_history, result],
+            stage="evaluation",
+        )
+        assessment = assess_evaluation(final_state)
+        return TrainingExperimentOutcome(
+            baseline=baseline, candidate=candidate, state=final_state,
+            assessment=assessment, error=None,
+        )
+    except KeyboardInterrupt:
+        safe = "Candidate training was interrupted."
+        failed = started.with_updates(**record_failed_experiment(started, safe))
+        return TrainingExperimentOutcome(
+            baseline=baseline, candidate=None, state=failed,
+            assessment=None, error=safe,
+        )
+    except SystemExit:
+        raise
+    except Exception:
+        safe = "Candidate training, measurement, or persistence failed."
+        failed = started.with_updates(**record_failed_experiment(started, safe))
+        return TrainingExperimentOutcome(
+            baseline=baseline, candidate=None, state=failed,
+            assessment=None, error=safe,
+        )

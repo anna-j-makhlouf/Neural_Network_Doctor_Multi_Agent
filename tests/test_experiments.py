@@ -154,6 +154,26 @@ def test_invalid_protocol_fields_are_rejected() -> None:
                     experiment_protocol=protocol())
 
 
+def test_task14_protocol_compares_batch_shuffle_and_data_identity() -> None:
+    base = ExperimentProtocol(
+        dataset_ref="dataset-a", validation_split_ref="sha256:split-a",
+        optimization_objective=objective(), training_epochs=5,
+        random_seed=42, initialization="from_scratch", batch_size=16,
+        shuffle=False, deterministic_execution=False,
+        data_fingerprint="sha256:data-a",
+    )
+    base.assert_compatible(base)
+    for field, value in (
+        ("batch_size", 32), ("shuffle", True),
+        ("deterministic_execution", True), ("data_fingerprint", "sha256:data-b"),
+    ):
+        changed = ExperimentProtocol.model_validate({
+            **base.model_dump(mode="python"), field: value,
+        })
+        with pytest.raises(ValueError, match="not compatible"):
+            base.assert_compatible(changed)
+
+
 def test_lifecycle_updates_apply_as_langgraph_partial_node_updates() -> None:
     graph = StateGraph(DoctorState)
     graph.add_node("start", start_experiment)
