@@ -73,13 +73,48 @@ four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
 research retrieval, Task 11 read-only LangChain tool calling, Task 12
 structured-output consolidation, the Task 13 Keras modification engine, and
 the Task 14 controlled training engine, the opt-in Task 14.5 experiment
-tool, Task 15 conditional routing, and Task 16's bounded improvement loop are
+tool, Task 15 conditional routing, Task 16's bounded improvement loop, and
+Task 17's in-memory LangGraph checkpoints are
 implemented. The repository
 provides a validated Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-Memory and checkpoint restoration remain planned.
+Checkpoint storage across process restarts and Task 18's message-inspection
+interface remain planned.
+
+## Thread-scoped LangGraph memory (Task 17)
+
+`graph.memory` compiles a small, read-only `StateGraph(DoctorState)` with an
+application-owned `InMemorySaver`. The application supplies a distinct, valid
+thread ID for each session and reuses the same saver. `start_memory_thread`
+creates the first checkpoint; `restore_thread_state` reads the latest one via
+LangGraph `get_state`; `inspect_thread` returns bounded stage, experiment,
+best-model, message-count, and checkpoint-history metadata. The restored
+snapshot is validated as a serializable `DoctorState`. Different thread IDs
+remain isolated.
+
+`append_thread_messages` uses LangGraph `update_state` and the existing
+`add_messages` reducer. It accepts new message IDs only and checks that added
+tool responses match recorded AI tool-call IDs. The API bounds thread IDs,
+state size, message count, and updates per thread. It stores state metadata,
+metrics, references, messages, and experiment history; Keras models and raw
+datasets remain outside checkpoints.
+
+Checkpoint reads and message updates never call Gemini, invoke experiment
+tools, or retrain a model. Starting an already checkpointed thread is rejected
+to prevent accidental replay. Task 16's training graph remains unchanged;
+automatic crash recovery or resumption of an interrupted training operation
+is not supported. `InMemorySaver` lasts only for the current Python process,
+so it does not persist through restarts. Task 18 will add message inspection.
+
+```bash
+.venv/bin/python scripts/demo_memory.py
+.venv/bin/python -m pytest tests/test_memory.py -v
+```
+
+The demo uses synthetic experiment metadata and makes no live API call or
+training run.
 
 ## Bounded Automatic Improvement Loop (Task 16)
 

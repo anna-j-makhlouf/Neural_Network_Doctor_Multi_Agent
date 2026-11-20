@@ -537,13 +537,20 @@ download occurs.
 ### Task 17: Memory
 
 Test:
-- State is checkpointed.
-- Same thread ID restores previous state.
-- Different thread IDs remain independent.
-- Experiment history is preserved.
+- `InMemorySaver` checkpoints the real `DoctorState` graph under a validated
+  application-supplied thread ID.
+- Same-thread reads and message updates restore diagnosis, research, proposals,
+  completed and failed attempts, best-model information, routing, and message
+  IDs without replacing earlier messages.
+- A second thread is isolated. Missing or malformed IDs, duplicate message
+  IDs, unmatched tool responses, invalid restored state, and attempts to start
+  an existing thread are rejected.
+- Checkpoint reads and updates make no Gemini request or training call. The
+  existing non-memory graphs and Task 16 loop remain compatible.
 
 Expected result:
-Correct MemorySaver behavior.
+`tests/test_memory.py` and `scripts/demo_memory.py` pass offline. Memory lasts
+only for the Python process; interrupted training is not automatically resumed.
 
 ### Task 18: Message Inspection
 
