@@ -555,14 +555,20 @@ only for the Python process; interrupted training is not automatically resumed.
 ### Task 18: Message Inspection
 
 Verify:
-- HumanMessage is visible.
-- AIMessage is visible.
-- Tool calls are visible.
-- ToolMessage is visible.
-- Execution traces are understandable.
+- Human, AI, System, and Tool messages retain chronological positions and IDs
+  from the requested Task 17 checkpoint.
+- AI tool-call IDs, argument previews, and matching ToolMessage responses can
+  be inspected without invoking tools. Recent execution traces are optional.
+- Type filters and latest-N selection preserve original positions. Long text
+  is visibly truncated and common credential patterns are redacted.
+- Empty histories and missing threads are handled clearly; separate threads
+  never mix messages.
+- Repeated inspection leaves checkpoints and validated DoctorState unchanged
+  and makes no training, experiment-tool, or Gemini call.
 
 Expected result:
-Demonstrable LangChain message interactions.
+`tests/test_message_inspection.py` and the synthetic offline
+`scripts/demo_message_inspection.py` pass alongside the full regression suite.
 
 ### Task 19: Error Handling
 

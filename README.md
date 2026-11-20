@@ -73,15 +73,37 @@ four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
 research retrieval, Task 11 read-only LangChain tool calling, Task 12
 structured-output consolidation, the Task 13 Keras modification engine, and
 the Task 14 controlled training engine, the opt-in Task 14.5 experiment
-tool, Task 15 conditional routing, Task 16's bounded improvement loop, and
-Task 17's in-memory LangGraph checkpoints are
+tool, Task 15 conditional routing, Task 16's bounded improvement loop,
+Task 17's in-memory LangGraph checkpoints, and Task 18's message inspector are
 implemented. The repository
 provides a validated Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-Checkpoint storage across process restarts and Task 18's message-inspection
-interface remain planned.
+Checkpoint storage across process restarts remains planned.
+
+## Read-only message inspection (Task 18)
+
+`graph.message_inspection.inspect_messages(graph, thread_id)` reads the
+validated Task 17 checkpoint for exactly one thread. It shows Human, AI,
+System, and Tool messages in their original order with message IDs. AI tool
+calls include their names, IDs, bounded argument previews, and matching
+ToolMessage IDs; tool responses point back to the requesting AI message.
+Optional `message_type`, `latest`, `max_content_chars`, and `include_trace`
+settings filter the view and bound long text. `format_conversation` renders a
+compact text view. Common credential patterns are redacted before previews are
+cut; the tool is intended for trusted local inspection, not public log export.
+
+Inspection calls only `restore_thread_state` and never updates a checkpoint,
+executes a tool, trains a model, or calls Gemini. Missing threads raise a clear
+error; a thread with no messages displays `(no messages)`. The checkpointer
+remains process-local. Run the synthetic offline CLI demo:
+
+```bash
+.venv/bin/python scripts/demo_message_inspection.py
+.venv/bin/python scripts/demo_message_inspection.py --type tool --latest 1 --trace
+.venv/bin/python scripts/demo_message_inspection.py --thread session-B --all
+```
 
 ## Thread-scoped LangGraph memory (Task 17)
 
@@ -106,7 +128,8 @@ tools, or retrain a model. Starting an already checkpointed thread is rejected
 to prevent accidental replay. Task 16's training graph remains unchanged;
 automatic crash recovery or resumption of an interrupted training operation
 is not supported. `InMemorySaver` lasts only for the current Python process,
-so it does not persist through restarts. Task 18 will add message inspection.
+so it does not persist through restarts. Task 18 provides a separate read-only
+view of those saved messages.
 
 ```bash
 .venv/bin/python scripts/demo_memory.py
@@ -1001,8 +1024,8 @@ synthetic diagnosis. A successful live demonstration requires an actual
 evidence. The provider may choose not to call a tool or may return an invalid
 report; the mode reports that outcome without fabricating sources. The
 read-only observation tool is permissioned but the Diagnosis workflow does not
-yet request it. Full message inspection and persistent memory remain later
-tasks.
+yet request it. Task 18 provides local message inspection; persistent memory
+remains a later task.
 
 ## Shared State (Task 2A)
 
