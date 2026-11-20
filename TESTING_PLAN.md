@@ -335,7 +335,7 @@ Expected result:
 Strict Pydantic and scientific validation, sanitized stage errors, and no
 untrusted downstream evidence. Run `.venv/bin/python -m pytest tests/ -q` and
 `.venv/bin/python scripts/demo_structured_outputs.py`; the demonstration uses
-synthetic records and scripted responses only. Task 13 must revalidate accepted
+synthetic records and scripted responses only. Task 13 revalidates accepted
 `ModificationProposal` objects before applying real Keras changes.
 
 ---
@@ -345,15 +345,49 @@ synthetic records and scripted responses only. Task 13 must revalidate accepted
 ### Task 13: Modification Engine
 
 Test:
-- Learning rate changes.
-- Dropout modifications.
-- L2 regularization.
-- Layer width changes.
-- Invalid parameters.
-- Original model preservation.
+- A real tiny, built, compiled Dense/Dropout `Sequential` classifier with
+  supported cross-entropy loss, accuracy metric, and built-in optimizer; an
+  uncompiled model must provide an explicit supported `CompilationSpec`.
+  Reject unsupported, custom, unbuilt, or excessive models safely, including
+  incompatible output/loss pairings and candidates beyond 24 layers,
+  4,096 input features, or 1,000,000 parameters.
+- Every proposal is present in `DoctorState`, grounded in its indexed research
+  evidence, and revalidated by the exact kind-specific parameter schema at
+  the execution boundary. Invalid ranges, types, extra keys, unsupported
+  kinds, stale evidence, and no-op requests never produce a candidate.
+- Learning-rate changes keep the supported optimizer algorithm while creating
+  an independent optimizer and applying the requested rate. Unsupported
+  optimizer or learning-rate configurations are rejected.
+- Dropout changes the first eligible existing hidden Dropout or inserts one
+  after the first hidden Dense; it never changes the output position or more
+  than one requested layer. L2 applies the requested factor to hidden Dense
+  kernels only and rejects incompatible existing regularizers.
+- Layer-width changes target actual hidden `model.layers` indices exposed by
+  inspection, rebuild downstream shapes, retain output shape, and report
+  fresh initialization. Output-layer and invalid indices are rejected.
+- Early stopping returns a correctly configured Keras callback with validated
+  monitor, patience, and restore setting, without implying that training ran.
+- Original architecture, weights, optimizer, compilation, and learning rate
+  remain unchanged after success and failure; candidates share no mutable
+  layers, weights, or optimizer instances. Compatible layer weights are copied
+  except for width changes, while optimizer state is always fresh. Input/output
+  shape, parameter counts, requested change, and resource bounds are verified.
+- The offline demo exercises all five kinds and one invalid proposal using
+  real Keras objects; no fit, evaluate, Gemini request, or dataset download
+  occurs. Tasks 1–12 and existing offline demonstrations still pass.
 
 Expected result:
-Valid modified Keras models.
+Valid independent Keras candidates or callback configurations, with explicit
+weight and compilation policies and no performance claim. Run
+`.venv/bin/python -m pytest tests/ -q`,
+`.venv/bin/python scripts/demo_model_modification.py`,
+`.venv/bin/python scripts/demo_structured_outputs.py`,
+`.venv/bin/python scripts/demo_inspection.py`,
+`.venv/bin/python scripts/demo_integrated.py`,
+`.venv/bin/python scripts/demo_tool_calling.py`,
+`.venv/bin/python scripts/demo_rag.py`,
+`.venv/bin/python scripts/demo_graph.py`,
+`.venv/bin/python scripts/verify_setup.py`, and `git diff --check`.
 
 ### Task 14: Training Engine
 

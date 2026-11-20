@@ -123,8 +123,28 @@ def inspect_model(model: object) -> ModelInspection:
     loss_name = loss if isinstance(loss, str) else (
         type(loss).__name__ if isinstance(loss, tf.keras.losses.Loss) else None
     )
+    dense_indices = [
+        index for index, layer in enumerate(model.layers)
+        if type(layer) is tf.keras.layers.Dense
+    ]
+    dense_only_sequential = (
+        model_type == "Sequential"
+        and bool(dense_indices)
+        and all(
+            type(layer) in {tf.keras.layers.InputLayer, tf.keras.layers.Dense}
+            for layer in model.layers
+        )
+    )
+    hidden_dense_indices = set(dense_indices[:-1]) if dense_only_sequential else set()
     parts = []
     for index, item in enumerate(records):
+        if dense_only_sequential and index in dense_indices:
+            role = "hidden" if index in hidden_dense_indices else "output"
+            parts.append(
+                f"Layer index {index}: {role} Dense("
+                f"{item.units}, {item.activation}, {item.parameters})"
+            )
+            continue
         extra = (
             f" units={item.units}, activation={item.activation}" if item.units is not None else
             f" rate={item.dropout_rate:g}" if item.dropout_rate is not None else
@@ -132,9 +152,14 @@ def inspect_model(model: object) -> ModelInspection:
             if item.filters is not None else ""
         )
         parts.append(f"{item.layer_type}(index={index}{',' + extra if extra else ''}, params={item.parameters})")
+    model_label = "Dense-only Sequential" if dense_only_sequential else model_type
+    layer_label = (
+        "layers (Dense fields: units, activation, parameters)"
+        if dense_only_sequential else "layers"
+    )
     summary = (
-        f"Built {model_type} model; input shape {input_shape or 'unavailable'}; "
-        f"output shape {output_shape or 'unavailable'}; layers: {' -> '.join(parts)}; "
+        f"Built {model_label} model; input shape {input_shape or 'unavailable'}; "
+        f"output shape {output_shape or 'unavailable'}; {layer_label}: {' -> '.join(parts)}; "
         f"parameters: total={total}, trainable={trainable}, non_trainable={non_trainable}."
     )
     if len(summary) > MAX_SUMMARY_CHARS:

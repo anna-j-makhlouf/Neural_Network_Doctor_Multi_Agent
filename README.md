@@ -70,15 +70,95 @@ Compares experiment results and determines whether to continue.
 Task 1, Tasks 2A–2D, the Task 3 Gemini integration, the isolated Task 4–7
 Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
 four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
-research retrieval, Task 11 read-only LangChain tool calling, and Task 12
-structured-output consolidation are implemented.
+research retrieval, Task 11 read-only LangChain tool calling, Task 12
+structured-output consolidation, and the Task 13 Keras modification engine
+are implemented.
 The repository provides a validated
 Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-Model modification, training,
-real model evaluation, conditional routing, and memory remain planned.
+Model training, real model evaluation, conditional routing, and memory remain
+planned.
+
+## Keras Model Modification Engine (Task 13)
+
+`src/neural_network_doctor/tools/model_modification.py` accepts an already
+instantiated, built Keras model, a `ModificationProposal`, and its `DoctorState`.
+It checks that the proposal is present in the state, revalidates the exact
+kind-specific parameter schema and research-evidence reference, and requires
+a nonempty model reference and architecture summary matching inspection of
+the supplied model. This second validation boundary
+matters because serialized state can outlive the agent response that created
+it. The engine returns a typed result with an independent Keras candidate,
+original and candidate architecture summaries and parameter counts, a change
+description, and explicit weight and compilation policies. Keras objects and
+callbacks stay outside serializable `DoctorState`.
+
+The initial execution scope is built, single-input/output, float32
+`Sequential` classification models made from built-in Dense and Dropout layers.
+Dense activations and initializers must be allowlisted built-ins. Compilation
+must use a supported built-in Adam or SGD optimizer, a supported
+cross-entropy loss, and at most one supported accuracy metric. An uncompiled
+model requires an explicit `CompilationSpec` with those settings and a fixed
+positive learning rate; a compiled model must use its own supported settings.
+An accuracy optimization objective requires a compiled accuracy metric.
+Binary cross-entropy requires a single sigmoid output; categorical or sparse
+categorical cross-entropy requires at least two softmax outputs. Unbuilt models,
+custom components, fully frozen models, unsupported graphs and configurations, and no-op requests
+fail before a candidate is returned. Nonfinite original or candidate weights
+are rejected. The engine caps inputs at 4,096 features,
+models at 24 layers, and candidates at 1,000,000 parameters. The original
+model and optimizer are read-only.
+The initial scope excludes custom Dropout noise shapes, Dense bias or activity
+regularizers and constraints, loss objects, metric objects, and learning-rate
+schedules. A model reference is a caller-supplied provenance assertion; the
+engine also checks the actual architecture, but does not open or verify a file.
+
+| Proposal | Actual candidate change | Weight policy |
+| --- | --- | --- |
+| `learning_rate` | Reconstruct the model and set a new rate on an independent optimizer of the same supported type. | Copy compatible layer weights. |
+| `dropout` | Change the first Dropout immediately after a hidden Dense layer, or insert one after the first hidden Dense layer. Never add one after the output. | Copy compatible layer weights. |
+| `l2` | Put built-in L2 kernel regularization on every hidden Dense layer; leave the output and biases alone. Existing hidden kernel regularizers are rejected. | Copy compatible layer weights. |
+| `layer_width` | Resize exactly the selected hidden Dense layer using its actual `model.layers` index; rebuild downstream dimensions and retain the output width. | Initialize the candidate from scratch because weight shapes change. |
+| `early_stopping` | Return an independent `EarlyStopping` callback configuration; model architecture stays the same. | Copy compatible layer weights. |
+
+The proposal parameter limits remain those in the Task 12 description below. The
+updated inspection summary explicitly marks hidden Dense layers and their
+actual indices for a supported dense-only Sequential model, so a
+`layer_width` proposal can be checked against the real architecture. The
+engine creates an independent compiled candidate by directly reconstructing
+allowlisted built-in layers. It does not deserialize a model or call
+`clone_model()`. Reconstruction alone does not copy weights or compilation,
+so both are handled explicitly. The candidate always receives a new optimizer
+with fresh optimizer state, even when compatible layer weights are copied.
+Its result records
+whether compilation came from the original model or an explicit spec.
+[Keras model cloning](https://keras.io/api/models/model_saving_apis/model_config_serialization/)
+documents why independent layer copies need separate weight and compilation
+handling; the [Keras training API](https://keras.io/api/models/model_training_apis/)
+documents compilation. The [Dropout layer](https://keras.io/api/layers/regularization_layers/dropout/),
+[L2 regularizer](https://keras.io/api/layers/regularizers/), and
+[EarlyStopping callback](https://keras.io/api/callbacks/early_stopping/)
+describe the Keras components used here. A prepared callback has not stopped
+training or restored weights; those effects require a future training run.
+
+Run the local CPU-compatible demonstration:
+
+```bash
+.venv/bin/python scripts/demo_model_modification.py
+```
+
+It builds one tiny compiled `Dense(32) -> Dense(16) -> Dense(1)` model, passes
+five example proposals through the existing Modification validator, and
+applies each separately. It prints real candidate layer chains, parameter
+counts, the weight and compilation policies, and an invalid-rate rejection.
+It checks that the original architecture, weights, optimizer, and learning
+rate remain unchanged. **Models were modified but NOT trained or evaluated.**
+No Gemini call, dataset download, fit, or evaluation is performed. Task 14
+must choose a compatible dataset and baseline protocol, train the candidate
+under controlled conditions, and measure validation performance before an
+experiment can be recorded or compared.
 
 ## Structured Output Contracts (Task 12)
 
@@ -117,8 +197,8 @@ layer), and `early_stopping` (`monitor` is `val_loss` or `val_accuracy`,
 `patience` 1–10, and a Boolean `restore_best_weights`). Parameter schemas
 reject extra keys, Boolean substitutes for numbers, NaN, and infinity. A
 proposal must cite an existing research evidence index that supports its kind.
-It is a proposal only: Task 13 can consume these checked
-`ModificationProposal` objects, but must still validate them at the execution
+It is a proposal only: the Task 13 engine consumes these checked
+`ModificationProposal` objects and validates them again at the execution
 boundary before modifying a model.
 
 Python owns measurements, experiment comparisons, outcomes, best-model
@@ -321,9 +401,9 @@ To run the **live** synthetic demonstration intentionally, with a configured
 It prints the summary, each proposed kind, parameters, rationale, and its
 supplied supporting recommendation. Expected output also says that no neural
 network was modified or trained. Routine tests mock Gemini. Proposal values
-are experimental choices, not known optima. Task 13 must check the real Keras
-model, layer index, optimizer, callbacks, and training setup before applying a
-proposal. Task 8 must invalidate proposals if research evidence is replaced,
+are experimental choices, not known optima. The Task 13 engine checks the
+real Keras model, layer index, optimizer, and callback configuration before
+applying a proposal. Task 8 invalidates proposals if research evidence is replaced,
 because saved indexes refer to the evidence list at proposal time.
 
 ## Evaluation Agent (Task 7)

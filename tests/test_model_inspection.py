@@ -6,9 +6,16 @@ import tensorflow as tf
 import pytest
 
 from neural_network_doctor.agents.diagnosis import build_diagnosis_evidence, has_diagnostic_measurements
-from neural_network_doctor.graph.state import DoctorState, OptimizationObjective
+from neural_network_doctor.agents.modification import (
+    ModificationValidationError, validate_modification_report,
+)
+from neural_network_doctor.graph.state import (
+    DiagnosisFinding, DoctorState, OptimizationObjective, ResearchEvidence,
+)
 from neural_network_doctor.tools.inspection import inspect_model_to_state
-from neural_network_doctor.tools.model_inspection import ModelInspectionError, inspect_model
+from neural_network_doctor.tools.model_inspection import (
+    MAX_SUMMARY_CHARS, ModelInspectionError, inspect_model,
+)
 
 
 @pytest.fixture(scope="module")
@@ -38,6 +45,67 @@ def test_sequential_exact_architecture_and_counts(sequential: tf.keras.Sequentia
     assert report.compiled is False and report.optimizer_name is None
     assert "training accuracy" not in report.architecture_summary.lower()
     assert "validation accuracy" not in report.architecture_summary.lower()
+    assert "Dense-only Sequential" not in report.architecture_summary
+    assert "hidden Dense" not in report.architecture_summary
+
+
+def test_dense_only_summary_uses_actual_layer_indices_for_width_proposals() -> None:
+    model = tf.keras.Sequential([
+        tf.keras.Input(shape=(8,)),
+        tf.keras.layers.Dense(32, activation="relu"),
+        tf.keras.layers.Dense(16, activation="relu"),
+        tf.keras.layers.Dense(1, activation="sigmoid"),
+    ])
+    report = inspect_model(model)
+    assert [type(layer).__name__ for layer in model.layers] == ["Dense", "Dense", "Dense"]
+    assert "Dense-only Sequential" in report.architecture_summary
+    assert "Layer index 0: hidden Dense" in report.architecture_summary
+    assert "Layer index 1: hidden Dense" in report.architecture_summary
+    assert "Layer index 2: hidden Dense" not in report.architecture_summary
+    assert "Layer index 2: output Dense" in report.architecture_summary
+
+    state = DoctorState(
+        architecture_summary=report.architecture_summary,
+        diagnosis_findings=[DiagnosisFinding(
+            issue="Possible underfitting", evidence="Measured training accuracy remains low.",
+            certainty="suspected",
+        )],
+        research_evidence=[ResearchEvidence(
+            source="capacity_note",
+            recommendation="For Possible underfitting: Consider testing layer width in a hidden Dense layer.",
+        )],
+    )
+    for index in (0, 1):
+        proposal = {
+            "kind": "layer_width", "parameters": {"target_layer_index": index, "units": 64},
+            "rationale": "Test a hidden layer width as a controlled experiment.",
+            "research_evidence_index": 0,
+        }
+        result = {"proposals": [proposal], "summary": "A controlled width experiment is proposed."}
+        assert validate_modification_report(result, state)[1][0].parameters["target_layer_index"] == index
+    proposal["parameters"] = {"target_layer_index": 2, "units": 64}
+    with pytest.raises(ModificationValidationError, match="hidden Dense"):
+        validate_modification_report(result, state)
+
+
+def test_single_dense_sequential_has_no_hidden_width_target() -> None:
+    model = tf.keras.Sequential([tf.keras.Input(shape=(4,)), tf.keras.layers.Dense(1)])
+    summary = inspect_model(model).architecture_summary
+    assert "Dense-only Sequential" in summary
+    assert "hidden Dense" not in summary
+
+
+def test_dense_only_summary_stays_within_limit_at_maximum_layer_count() -> None:
+    model = tf.keras.Sequential([
+        tf.keras.Input(shape=(8,)),
+        *[tf.keras.layers.Dense(8, activation="relu") for _ in range(23)],
+        tf.keras.layers.Dense(1, activation="sigmoid"),
+    ])
+    report = inspect_model(model)
+    assert report.layer_count == 24
+    assert len(report.architecture_summary) <= MAX_SUMMARY_CHARS
+    assert "Layer index 22: hidden Dense" in report.architecture_summary
+    assert "Layer index 23: output Dense" in report.architecture_summary
 
 
 def test_functional_and_batchnorm_counts() -> None:
