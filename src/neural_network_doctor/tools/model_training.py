@@ -1,14 +1,18 @@
-"""One bounded, measured baseline/candidate experiment using real Keras calls.
+"""Bounded, measured Keras baseline and candidate experiments.
 
 The source model is a template: this module rebuilds a fresh baseline, creates
 one Task 13 candidate from the same starting point, then fits and evaluates
-both on one verified split. It does not choose modifications or call an LLM.
+both on one verified split. The separate continuation entrypoint verifies that
+saved baseline and trains one new candidate from a fresh source template. It
+does not choose modifications or call an LLM.
 """
 
 from __future__ import annotations
 
 import time
 import uuid
+import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -17,8 +21,11 @@ import numpy as np
 import tensorflow as tf
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
-from neural_network_doctor.agents.evaluation import EvaluationAssessment, assess_evaluation
+from neural_network_doctor.agents.evaluation import (
+    EvaluationAssessment, EvaluationEvidenceError, assess_evaluation,
+)
 from neural_network_doctor.graph.experiments import record_failed_experiment, start_experiment
+from neural_network_doctor.graph.experiments import record_completed_experiment
 from neural_network_doctor.graph.state import (
     DoctorState, ExperimentProtocol, ExperimentResult, ModificationProposal,
     NonEmptyStr, OptimizationObjective,
@@ -33,7 +40,7 @@ from neural_network_doctor.tools.training_data import (
     PreparedTrainingData, verify_prepared_training_data,
 )
 from neural_network_doctor.tools.training_persistence import (
-    TrainingPersistenceError, save_training_artifact,
+    MAX_METADATA_BYTES, TrainingPersistenceError, save_training_artifact,
 )
 from neural_network_doctor.utils.metrics import (
     MetricHistory, StandardMetrics, normalize_keras_evaluation, normalize_keras_history,
@@ -93,6 +100,19 @@ class TrainingExperimentOutcome:
     state: DoctorState
     assessment: EvaluationAssessment | None
     error: str | None
+
+
+@dataclass(frozen=True)
+class ContinuedTrainingOutcome:
+    """One subsequent candidate; the measured baseline remains in DoctorState."""
+
+    candidate: TrainingRun | None
+    state: DoctorState
+    assessment: EvaluationAssessment | None
+    error: str | None
+
+
+MAX_PRIOR_MODEL_BYTES = 128_000_000
 
 
 def _protocol(config: TrainingConfig, data: PreparedTrainingData) -> ExperimentProtocol:
@@ -450,3 +470,192 @@ def run_controlled_experiment(
             baseline=baseline, candidate=None, state=failed,
             assessment=None, error=safe,
         )
+
+
+def _verified_saved_run(
+    model_ref: str | None, metrics: StandardMetrics, *, role: str,
+    data: PreparedTrainingData, config: TrainingConfig, output_dir: Path,
+) -> dict[str, object]:
+    """Check a prior Task 14 artifact before it can affect another comparison."""
+    try:
+        if not model_ref or not isinstance(output_dir, Path):
+            raise ValueError("missing artifact")
+        path = Path(model_ref)
+        root = output_dir.resolve(strict=True)
+        metadata_path = path.with_name("metadata.json")
+        if (
+            not path.is_absolute() or path.name != "model.keras"
+            or path.parent.parent.resolve(strict=True) != root
+            or path.is_symlink() or path.parent.is_symlink() or metadata_path.is_symlink()
+            or not path.is_file() or not 0 < path.stat().st_size <= MAX_PRIOR_MODEL_BYTES
+            or not metadata_path.is_file()
+            or not 0 < metadata_path.stat().st_size <= MAX_METADATA_BYTES
+        ):
+            raise ValueError("invalid artifact")
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict) or any((
+            metadata.get("role") != role,
+            metadata.get("model_ref") != model_ref,
+            metadata.get("dataset_ref") != data.dataset_ref,
+            metadata.get("validation_split_ref") != data.validation_split_ref,
+            metadata.get("data_fingerprint") != data.data_fingerprint,
+            metadata.get("objective") != config.objective.model_dump(mode="json"),
+            metadata.get("seed") != config.seed,
+            metadata.get("max_epochs") != config.epochs,
+            metadata.get("batch_size") != config.batch_size,
+            metadata.get("shuffle") != config.shuffle,
+            metadata.get("deterministic") != config.deterministic,
+            metadata.get("initialization") != config.initialization,
+            metadata.get("validation_metrics") != metrics.model_dump(mode="json", exclude_none=True),
+        )):
+            raise ValueError("metadata mismatch")
+        reloaded = tf.keras.models.load_model(path, compile=False, safe_mode=True)
+        inspected = inspect_model(reloaded)
+        if (
+            metadata.get("architecture_summary") != inspected.architecture_summary
+            or metadata.get("parameter_count") != inspected.total_parameters
+        ):
+            raise ValueError("model mismatch")
+        return metadata
+    except Exception:
+        raise ModelTrainingError(
+            "artifact", "Prior measured model artifact or metadata could not be verified."
+        ) from None
+
+
+def run_continued_experiment(
+    source_model: tf.keras.Model,
+    proposal: ModificationProposal,
+    *,
+    state: DoctorState,
+    data: PreparedTrainingData,
+    config: TrainingConfig,
+    output_dir: Path,
+    compilation_spec: CompilationSpec | None = None,
+) -> ContinuedTrainingOutcome:
+    """Train one fresh candidate against a persisted, already measured baseline.
+
+    This is a separate authorized continuation path. It never trains the
+    baseline again and never derives new weights from a trained candidate.
+    Callers must provide a fresh proposal selection for each invocation.
+    """
+    if type(state) is not DoctorState or type(config) is not TrainingConfig:
+        raise ModelTrainingError("config", "Validated state and training configuration are required.")
+    try:
+        state = DoctorState.model_validate_json(state.model_dump_json(warnings="error"))
+    except Exception:
+        raise ModelTrainingError("state", "Experiment state failed validation.") from None
+    if (
+        state.current_experiment < 1 or not state.experiment_history
+        or state.baseline_metrics is None or state.baseline_protocol is None
+        or state.experiment_protocol is None or state.model_ref is None
+        or state.optimization_objective != config.objective
+        or state.dataset_ref != data.dataset_ref or state.errors
+    ):
+        raise ModelTrainingError("state", "A completed, measured baseline and prior experiment are required.")
+    if state.current_experiment >= state.max_experiments:
+        raise ModelTrainingError("budget", "The experiment attempt budget is exhausted.")
+    if proposal.kind == "l2" and config.objective.metric_name == "validation_loss":
+        raise ModelTrainingError("comparison", "L2 total validation loss is not comparable with an unregularized baseline.")
+    _verify_data(data, config)
+    protocol = _protocol(config, data)
+    try:
+        state.baseline_protocol.assert_compatible(protocol)
+        state.experiment_protocol.assert_compatible(protocol)
+        assessment_before = assess_evaluation(state)
+    except (ValueError, EvaluationEvidenceError):
+        raise ModelTrainingError("protocol", "Existing experiment measurements are not comparable.") from None
+    best = assessment_before.best_referenced
+    if best is None:
+        raise ModelTrainingError("artifact", "No verified best-model reference is available.")
+    baseline_metadata = _verified_saved_run(
+        state.model_ref, state.baseline_metrics, role="baseline",
+        data=data, config=config, output_dir=output_dir,
+    )
+    for previous in state.experiment_history:
+        _verified_saved_run(
+            previous.model_ref, previous.validation_metrics, role="candidate",
+            data=data, config=config, output_dir=output_dir,
+        )
+    try:
+        _seed(config.seed, config.deterministic)
+        fresh_baseline_template = build_fresh_supported_clone(
+            source_model, compilation_spec=compilation_spec,
+        )
+        if fresh_baseline_template.count_params() > MAX_MODEL_PARAMETERS:
+            raise ModelModificationError("Template exceeds the parameter limit.")
+        if state.architecture_summary != inspect_model(fresh_baseline_template).architecture_summary:
+            raise ModelModificationError("Source template differs from the measured baseline.")
+        compilation = baseline_metadata.get("compilation")
+        actual = _settings(
+            fresh_baseline_template,
+            "explicit_specification" if compilation_spec is not None else "original_model",
+        )
+        if (
+            not isinstance(compilation, dict)
+            or compilation.get("optimizer") != actual.optimizer
+            or compilation.get("loss") != actual.loss
+            or compilation.get("metrics") != list(actual.metrics)
+            or compilation.get("source") != actual.source
+            or not math.isclose(
+                float(compilation.get("learning_rate")), actual.learning_rate,
+                rel_tol=1e-7, abs_tol=1e-9,
+            )
+        ):
+            raise ModelModificationError("Source compilation differs from the measured baseline.")
+        _seed(config.seed, config.deterministic)
+        modification = apply_model_modification(
+            fresh_baseline_template, proposal, state=state,
+        )
+    except (ModelModificationError, ModelTrainingError, TypeError, ValueError):
+        raise ModelTrainingError("modification", "The source model or proposed candidate is unsupported.") from None
+    if (
+        modification.model is fresh_baseline_template
+        or (proposal.kind == "layer_width" and modification.weight_policy != "fresh_initialization")
+        or (proposal.kind != "layer_width" and modification.weight_policy != "copied_compatible_weights")
+    ):
+        raise ModelTrainingError("initialization", "Candidate initialization policy is unsupported.")
+    original_weights = fresh_baseline_template.get_weights()
+    candidate_weights = modification.model.get_weights()
+    if modification.weight_policy == "copied_compatible_weights" and (
+        len(original_weights) != len(candidate_weights) or any(
+            not np.array_equal(left, right)
+            for left, right in zip(original_weights, candidate_weights, strict=True)
+        )
+    ):
+        raise ModelTrainingError("initialization", "Candidate initial weights differ from the fresh baseline.")
+    _labels_for_loss(data, modification.compilation.loss, modification.model.output_shape[-1])
+    prior_best_state = state.with_updates(
+        best_model_ref=best.model_ref,
+        best_validation_score=float(best.score),
+    )
+    try:
+        started = prior_best_state.with_updates(**start_experiment(prior_best_state))
+    except ValueError:
+        raise ModelTrainingError("budget", "A subsequent candidate attempt could not be started.") from None
+    try:
+        _verify_data(data, config)
+        history, metrics, count, elapsed = _fit_and_measure(
+            modification.model, data, config, callbacks=modification.callbacks,
+        )
+        candidate = _save_run(
+            modification.model, history, metrics, count, elapsed,
+            data, config, output_dir,
+            f"experiment-{started.current_experiment:03d}-{uuid.uuid4().hex[:12]}",
+            "candidate", modification.compilation, modification,
+        )
+        result = ExperimentResult(
+            experiment_number=started.current_experiment,
+            validation_metrics=candidate.metrics,
+            model_ref=candidate.model_ref,
+            protocol=protocol,
+        )
+        recorded = started.with_updates(**record_completed_experiment(started, result), stage="evaluation")
+        assessment = assess_evaluation(recorded)
+        return ContinuedTrainingOutcome(candidate=candidate, state=recorded, assessment=assessment, error=None)
+    except (KeyboardInterrupt, SystemExit):
+        safe = "Candidate training was interrupted."
+    except Exception:
+        safe = "Candidate training, measurement, or persistence failed."
+    failed = started.with_updates(**record_failed_experiment(started, safe))
+    return ContinuedTrainingOutcome(candidate=None, state=failed, assessment=None, error=safe)

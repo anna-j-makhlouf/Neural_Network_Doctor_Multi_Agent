@@ -15,10 +15,10 @@ import tensorflow as tf
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from neural_network_doctor.graph.state import DoctorState
+from neural_network_doctor.graph.state import DoctorState, ModificationProposal
 from neural_network_doctor.tools.model_training import (
-    ModelTrainingError, TrainingConfig, TrainingExperimentOutcome,
-    run_controlled_experiment,
+    ContinuedTrainingOutcome, ModelTrainingError, TrainingConfig,
+    TrainingExperimentOutcome, run_continued_experiment, run_controlled_experiment,
 )
 from neural_network_doctor.tools.training_data import PreparedTrainingData
 
@@ -40,6 +40,7 @@ class ExperimentToolContext:
     def __init__(
         self, *, state: DoctorState, source_model: tf.keras.Model,
         data: PreparedTrainingData, config: TrainingConfig, output_dir: Path,
+        allowed_indices: tuple[int, ...] | None = None,
     ) -> None:
         if (
             type(state) is not DoctorState or not isinstance(source_model, tf.keras.Model)
@@ -55,18 +56,42 @@ class ExperimentToolContext:
         self.data = data
         self.config = config
         self.output_dir = output_dir
+        if allowed_indices is not None and (
+            type(allowed_indices) is not tuple or not allowed_indices
+            or len(set(allowed_indices)) != len(allowed_indices)
+            or any(type(index) is not int or not 0 <= index <= 2
+                   or index >= len(self.state.proposed_modifications)
+                   for index in allowed_indices)
+        ):
+            raise ValueError("Approved proposal indices must be distinct existing entries.")
+        self._initial_allowed_indices = allowed_indices
         self._lock = Lock()
         self._session_claimed = False
         self._tool_used = False
-        self._outcome: TrainingExperimentOutcome | None = None
+        self._selected_index: int | None = None
+        self._outcome: TrainingExperimentOutcome | ContinuedTrainingOutcome | None = None
 
     @property
-    def outcome(self) -> TrainingExperimentOutcome | None:
+    def outcome(self) -> TrainingExperimentOutcome | ContinuedTrainingOutcome | None:
         return self._outcome
+
+    @property
+    def available_indices(self) -> tuple[int, ...]:
+        return self._initial_allowed_indices or tuple(range(min(3, len(self.state.proposed_modifications))))
+
+    def _run(self, proposal: ModificationProposal) -> TrainingExperimentOutcome | ContinuedTrainingOutcome:
+        return run_controlled_experiment(
+            self.source_model, proposal, state=self.state, data=self.data,
+            config=self.config, output_dir=self.output_dir,
+        )
 
     @property
     def tool_used(self) -> bool:
         return self._tool_used
+
+    @property
+    def selected_index(self) -> int | None:
+        return self._selected_index
 
     def claim_session(self) -> None:
         """Prevent replay, including after an invalid model response or API error."""
@@ -97,23 +122,22 @@ class ExperimentToolContext:
             self._tool_used = True
         if (
             type(proposal_index) is not int or not 0 <= proposal_index <= 2
-            or proposal_index >= len(self.state.proposed_modifications)
+            or proposal_index not in self.available_indices
         ):
             raise ValueError("The selected proposal index is unavailable.")
+        self._selected_index = proposal_index
         proposal = self.state.proposed_modifications[proposal_index]
         try:
-            outcome = run_controlled_experiment(
-                self.source_model, proposal, state=self.state, data=self.data,
-                config=self.config, output_dir=self.output_dir,
-            )
+            outcome = self._run(proposal)
         except ModelTrainingError as error:
             # A baseline failure precedes any candidate attempt. This reason is
             # intentionally sanitized by the Task 14 engine.
+            prior_baseline = self.state.baseline_metrics
             payload: dict[str, object] = {
                 "status": "failed", "modification": proposal.kind,
                 "experiment_number": None,
-                "baseline_validation_accuracy": None,
-                "baseline_validation_loss": None,
+                "baseline_validation_accuracy": prior_baseline.validation_accuracy if prior_baseline else None,
+                "baseline_validation_loss": prior_baseline.validation_loss if prior_baseline else None,
                 "candidate_validation_accuracy": None,
                 "candidate_validation_loss": None,
                 "outcome": None,
@@ -122,11 +146,17 @@ class ExperimentToolContext:
             }
         else:
             self._outcome = outcome
-            baseline = outcome.baseline.metrics
+            baseline = (
+                outcome.baseline.metrics if isinstance(outcome, TrainingExperimentOutcome)
+                else outcome.state.baseline_metrics
+            )
+            if baseline is None:
+                raise ValueError("Measured baseline metrics are unavailable.")
             candidate = outcome.candidate.metrics if outcome.candidate is not None else None
             comparison = (
-                outcome.assessment.comparisons[0]
-                if outcome.assessment is not None and outcome.assessment.comparisons else None
+                next((item for item in outcome.assessment.comparisons
+                      if item.experiment_number == outcome.state.current_experiment), None)
+                if outcome.assessment is not None else None
             )
             completed = candidate is not None and comparison is not None and outcome.error is None
             payload = {
@@ -148,9 +178,59 @@ class ExperimentToolContext:
         return result
 
 
+class ContinuedExperimentToolContext(ExperimentToolContext):
+    """Fresh authorization for one later attempt against a verified baseline."""
+
+    def __init__(self, *, allowed_indices: tuple[int, ...], **trusted: object) -> None:
+        super().__init__(**trusted)
+        if (
+            type(allowed_indices) is not tuple or not allowed_indices
+            or any(type(index) is not int or not 0 <= index <= 2 for index in allowed_indices)
+            or len(set(allowed_indices)) != len(allowed_indices)
+        ):
+            raise ValueError("Continuation needs distinct approved proposal indices.")
+        self._allowed_indices = allowed_indices
+
+    @property
+    def available_indices(self) -> tuple[int, ...]:
+        return self._allowed_indices
+
+    def assert_ready(self) -> None:
+        state = self.state
+        if (
+            state.current_experiment < 1 or state.current_experiment >= state.max_experiments
+            or state.baseline_metrics is None or state.baseline_protocol is None
+            or state.experiment_protocol is None or not state.experiment_history
+            or state.errors or state.evaluation_decision != "continue"
+        ):
+            raise ValueError("Continuation requires a resolved, evaluated experiment and remaining budget.")
+        resolved = {item.experiment_number for item in state.experiment_history} | {
+            item.experiment_number for item in state.failed_experiments
+        }
+        if any(number not in resolved for number in range(1, state.current_experiment + 1)):
+            raise ValueError("A previous attempt is unresolved.")
+        seen = {
+            (item.proposal.kind, tuple(sorted(item.proposal.parameters.items())))
+            for item in state.attempted_modifications
+        }
+        for index in self._allowed_indices:
+            if index >= len(state.proposed_modifications):
+                raise ValueError("Approved proposal index is unavailable.")
+            proposal = state.proposed_modifications[index]
+            signature = (proposal.kind, tuple(sorted(proposal.parameters.items())))
+            if signature in seen:
+                raise ValueError("An approved proposal was already attempted.")
+
+    def _run(self, proposal: ModificationProposal) -> ContinuedTrainingOutcome:
+        return run_continued_experiment(
+            self.source_model, proposal, state=self.state, data=self.data,
+            config=self.config, output_dir=self.output_dir,
+        )
+
+
 def make_experiment_tool(context: ExperimentToolContext) -> BaseTool:
     """Create the genuine LangChain tool for this one trusted context."""
-    if type(context) is not ExperimentToolContext:
+    if type(context) not in (ExperimentToolContext, ContinuedExperimentToolContext):
         raise ValueError("A trusted experiment-tool context is required.")
 
     @tool(EXPERIMENT_TOOL, args_schema=ExperimentToolArguments)

@@ -21,9 +21,11 @@ from neural_network_doctor.tools.agent_tools import (
     AgentName, build_agent_tool_registry,
 )
 from neural_network_doctor.tools.experiment_tool import (
-    EXPERIMENT_TOOL, ExperimentToolContext,
+    EXPERIMENT_TOOL, ContinuedExperimentToolContext, ExperimentToolContext,
 )
-from neural_network_doctor.tools.model_training import TrainingExperimentOutcome
+from neural_network_doctor.tools.model_training import (
+    ContinuedTrainingOutcome, TrainingExperimentOutcome,
+)
 from neural_network_doctor.tools.tool_execution import (
     MAX_TOOL_RESULT_CHARS,
     ToolExecutionError, _validate_request_content,
@@ -44,7 +46,7 @@ class ExperimentToolSessionResult:
     state: DoctorState
     request: AIMessage
     tool_message: ToolMessage
-    outcome: TrainingExperimentOutcome | None
+    outcome: TrainingExperimentOutcome | ContinuedTrainingOutcome | None
 
 
 def execute_experiment_tool_call(
@@ -109,7 +111,9 @@ def invoke_experiment_tool_session(
     """
     if enabled is not True:
         raise ToolExecutionError("disabled", "Experiment tool execution is disabled by default.")
-    if type(context) is not ExperimentToolContext or not callable(client_factory):
+    if type(context) not in (
+        ExperimentToolContext, ContinuedExperimentToolContext,
+    ) or not callable(client_factory):
         raise ToolExecutionError("context", "A trusted experiment context and client factory are required.")
     try:
         context.claim_session()
@@ -124,7 +128,8 @@ def invoke_experiment_tool_session(
     )
     options = [
         {"proposal_index": index, "kind": proposal.kind}
-        for index, proposal in enumerate(context.state.proposed_modifications[:3])
+        for index in context.available_indices
+        for proposal in (context.state.proposed_modifications[index],)
     ]
     messages = [
         SystemMessage(content=TOOL_REQUEST_PROMPT),

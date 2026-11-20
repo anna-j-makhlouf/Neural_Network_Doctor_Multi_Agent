@@ -504,14 +504,31 @@ suite, the integrated and experiment-tool demos, setup verification, and
 ### Task 16: Improvement Loop
 
 Test:
-- Complete one experiment.
-- Complete multiple experiments.
-- Handle unsuccessful modifications.
-- Preserve best-performing model.
-- Stop after maximum attempts.
+- Fast control-flow tests cover explicit authorization, a fresh first attempt,
+  several distinct proposals, bounded selection, no stale proposal indices,
+  one-use tool contexts, and the maximum of three started attempts.
+- Real short Keras runs prove that baseline training happens once, subsequent
+  candidates are independent from the source template, all runs use the same
+  verified split and compatible protocol, and saved `.keras` artifacts exist.
+- Test worse and tied outcomes, an earlier winner surviving a later worse
+  result, a later winner replacing the earlier best, failed candidate and
+  persistence attempts, invalid proposals, exhausted budget, no untried
+  proposal, missing model/data evidence, unavailable Evaluation interpretation,
+  unresolved attempts, and an explicit stop decision.
+- Check the original source model remains unchanged, every attempt is counted
+  once, failed attempts have no candidate metric, and final-report numbers and
+  model references come only from measured state. Verify actual LangGraph
+  continue and finish edges and JSON-serializable DoctorState.
+- The offline digits demonstration uses scripted LLM decisions and real
+  training/evaluation. Its optional `--weak-baseline` mode intentionally uses
+  a low initial learning rate; no specific improvement amount is asserted.
 
 Expected result:
-Working automatic improvement workflow.
+`.venv/bin/python scripts/demo_improvement_loop.py` and its optional weak
+scenario display actual experiments and the best verified artifact. Run the
+focused `tests/test_improvement_loop.py`, complete suite, prior offline demos,
+setup verification, and `git diff --check`. No live Gemini call or dataset
+download occurs.
 
 ---
 

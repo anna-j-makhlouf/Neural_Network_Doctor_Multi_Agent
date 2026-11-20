@@ -73,12 +73,58 @@ four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
 research retrieval, Task 11 read-only LangChain tool calling, Task 12
 structured-output consolidation, the Task 13 Keras modification engine, and
 the Task 14 controlled training engine, the opt-in Task 14.5 experiment
-tool, and Task 15 conditional routing are implemented. The repository
+tool, Task 15 conditional routing, and Task 16's bounded improvement loop are
+implemented. The repository
 provides a validated Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-Autonomous improvement and memory remain planned.
+Memory and checkpoint restoration remain planned.
+
+## Bounded Automatic Improvement Loop (Task 16)
+
+The Task 16 loop coordinates the existing Diagnosis, Research, Modification,
+training, Evaluation, and Python routing components. Applications explicitly
+authorize the loop and supply a supported source Keras model, verified
+`PreparedTrainingData`, strict `TrainingConfig`, and an output directory. The
+model, arrays, seed, epoch budget, and artifact paths remain under Python
+control. A model request may select only a previously validated proposal
+index. The demo scripts its LLM decisions offline; Keras training, validation
+measurements, persistence, and comparison are real.
+
+The first attempt uses the Task 14 fresh-baseline path. Later attempts reuse
+the measured and saved baseline while constructing independent candidates
+from the original source template under the same verified split and protocol.
+They never inherit a previous candidate's trained weights. A new, authorized
+single-use tool context is required for each attempted candidate. The loop
+records each attempted proposal deterministically and refuses repeats or
+stale indices. At most three attempts are started, including failures, and a
+smaller validated state budget takes precedence.
+
+After each measured candidate, Python's existing assessor compares its
+validation metric with the baseline and earlier candidates. The validated
+Evaluation Agent may recommend continuing or stopping; Task 15's real
+LangGraph conditional edges enforce budget, evidence, protocol, and error
+checks. An untried proposal must still be available for another attempt.
+Completion never depends on an LLM inventing numerical results. The best
+model reference always points to a verified saved baseline or candidate,
+selected using the objective's direction. The final report separates measured
+facts from qualitative agent interpretation and records the stop reason.
+
+Run the offline demonstration with bundled scikit-learn digits:
+
+```bash
+.venv/bin/python scripts/demo_improvement_loop.py
+.venv/bin/python scripts/demo_improvement_loop.py --weak-baseline
+```
+
+The optional weak scenario intentionally begins with a very low learning
+rate to illustrate whether the measured loop recognizes a real improvement.
+It is a supplied demonstration fixture, not an independently discovered
+solution. Results vary with execution environment; an unsuccessful candidate
+remains a valid experiment. No live Gemini request or dataset download is
+made. A single split and a few attempts do not establish general superiority;
+the final test set remains outside iterative selection.
 
 ## Conditional LangGraph Routing (Task 15)
 
@@ -104,8 +150,8 @@ override these Python checks.
 
 Both branches end the current graph invocation. Routing preserves metrics,
 model references, proposals, and experiment records, and never calls Keras,
-Gemini, or the experiment tool. Task 16 can use the recorded readiness result
-to coordinate a separately authorized next attempt.
+Gemini, or the experiment tool. Task 16 uses the recorded readiness result to
+coordinate a separately authorized next attempt.
 
 ```bash
 .venv/bin/python scripts/demo_conditional_routing.py
@@ -189,7 +235,7 @@ protocol, saved paths under ignored `artifacts/task14_demo/`, and source-model
 preservation. Values may differ between runs; the candidate can perform
 worse. This is one controlled validation comparison, not evidence of general
 superiority. No dataset download or Gemini call occurs. Task 15 can route on
-measured outcomes; Task 16 must define repeated experiment and best-model
+measured outcomes; Task 16 adds bounded repeated experiments and best-model
 retention behavior.
 
 ## Controlled Experiment Tool Calling (Task 14.5)
@@ -618,7 +664,7 @@ The initial evaluation accepts at most twelve recorded attempts in one
 comparison. It uses the selected metric only, so it does not infer tradeoffs
 from other metrics. A single result is a measured difference, not statistical
 proof of general superiority. Task 14 supplies real controlled training
-measurements; Task 15 can route on the decision, and Task 16 will connect
+measurements; Task 15 can route on the decision, and Task 16 connects bounded
 repeated experiments. No real model is evaluated in Task 7.
 
 To run the **live** Gemini demo intentionally:
@@ -710,7 +756,7 @@ the execution trace and mock call counts, and verifies that Evaluation makes
 no Gemini call in the second scenario. It does not load, modify, or train a
 neural network. There is no integrated live-demo mode in Task 8; the isolated
 agent demos remain the explicit live checks. Task 15 adds opt-in conditional
-routing; Task 16 must still connect an authorized repeated experiment loop.
+routing; Task 16 connects a separate authorized repeated experiment loop.
 
 If an integrated or isolated Gemini call fails, `debug_api=True` on the graph
 builder or invoke function adds a safe diagnostic to that agent's error. The
@@ -772,7 +818,8 @@ and separately labels an illustrative history as synthetic. Task 9 does not
 load model files; `.keras` files and arbitrary uploads are outside this API.
 Inspection is metadata, not evidence that a model generalizes or improves.
 Task 10 adds retrieval over bundled troubleshooting summaries using the validated state;
-autonomous improvement still requires repeated experiment management.
+Task 16 provides bounded experiment management separately from this inspection
+demo.
 
 ## Vectorized Research Retrieval (Task 10)
 

@@ -79,6 +79,14 @@ class ModificationProposal(_StateRecord):
     research_evidence_index: NonNegativeInt | None = None
 
 
+class AttemptedModification(_StateRecord):
+    """One resolved loop attempt, retaining the exact validated proposal."""
+
+    experiment_number: PositiveInt
+    proposal: ModificationProposal
+    status: Literal["completed", "failed"]
+
+
 class ExperimentProtocol(_StateRecord):
     """Settings that must match for direct experiment comparisons."""
 
@@ -119,7 +127,7 @@ class FailedExperiment(_StateRecord):
 class ExecutionTrace(_StateRecord):
     """One workflow node outcome; the list is replaced on each update."""
 
-    node: Literal["inspection", "diagnosis", "research", "modification", "evaluation", "routing"]
+    node: Literal["inspection", "diagnosis", "research", "modification", "experiment", "evaluation", "routing"]
     received_stage: NonEmptyStr
     note: NonEmptyStr
 
@@ -146,6 +154,7 @@ class DoctorState(_StateRecord):
     research_evidence: list[ResearchEvidence] = Field(default_factory=list)
     research_summary: NonEmptyStr | None = None
     proposed_modifications: list[ModificationProposal] = Field(default_factory=list)
+    attempted_modifications: list[AttemptedModification] = Field(default_factory=list)
     modification_summary: NonEmptyStr | None = None
     evaluation_findings: list[NonEmptyStr] = Field(default_factory=list)
     evaluation_decision: Literal["continue", "stop"] | None = None
@@ -206,6 +215,22 @@ class DoctorState(_StateRecord):
             result.experiment_number for result in self.experiment_history
         ):
             raise ValueError("An experiment cannot be both failed and completed")
+        completed_numbers = {result.experiment_number for result in self.experiment_history}
+        attempted_numbers = [item.experiment_number for item in self.attempted_modifications]
+        if attempted_numbers != sorted(set(attempted_numbers)):
+            raise ValueError("attempted_modifications must have unique increasing attempt numbers")
+        signatures: set[tuple[object, ...]] = set()
+        for item in self.attempted_modifications:
+            if item.experiment_number > self.current_experiment or (
+                item.status == "completed" and item.experiment_number not in completed_numbers
+            ) or (
+                item.status == "failed" and item.experiment_number not in failed_numbers
+            ):
+                raise ValueError("Attempted modification must match a resolved experiment")
+            signature = (item.proposal.kind, tuple(sorted(item.proposal.parameters.items())))
+            if signature in signatures:
+                raise ValueError("The same modification may not be attempted twice")
+            signatures.add(signature)
         if self.experiment_protocol is not None:
             if self.optimization_objective != self.experiment_protocol.optimization_objective:
                 raise ValueError("experiment_protocol objective must match optimization_objective")

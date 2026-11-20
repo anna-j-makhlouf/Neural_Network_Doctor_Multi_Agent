@@ -23,23 +23,28 @@ Route = Literal["continue", "finish"]
 MAX_ROUTING_TRACE_ENTRIES = 24
 
 
-def _usable_proposal(state: DoctorState) -> bool:
+def usable_proposal_indices(state: DoctorState) -> tuple[int, ...]:
     """Recheck state proposals against Task 6 grounding and parameter rules."""
     try:
         validate_modification_input(state)
     except (TypeError, ValueError):
-        return False
-    for proposal in state.proposed_modifications[:3]:
+        return ()
+    indices: list[int] = []
+    for index, proposal in enumerate(state.proposed_modifications[:3]):
         try:
             _, checked = validate_modification_report({
                 "proposals": [proposal.model_dump(mode="python")],
                 "summary": "A controlled experiment is proposed.",
             }, state)
             if checked == [proposal]:
-                return True
+                indices.append(index)
         except (TypeError, ValueError):
             continue
-    return False
+    return tuple(indices)
+
+
+def _usable_proposal(state: DoctorState) -> bool:
+    return bool(usable_proposal_indices(state))
 
 
 def routing_choice(state: DoctorState) -> tuple[Route, str]:
