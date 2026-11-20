@@ -19,6 +19,7 @@ from neural_network_doctor.agents.research import ResearchSource
 from neural_network_doctor.graph.diagnosis_workflow import (
     DIAGNOSIS_ERROR_PREFIX, INSUFFICIENT_EVIDENCE, make_diagnosis_node,
 )
+from neural_network_doctor.graph.conditional_routing import add_routing_branches
 from neural_network_doctor.graph.evaluation_workflow import (
     ERROR_PREFIX as EVALUATION_ERROR_PREFIX,
     WARNING_PREFIX as EVALUATION_WARNING_PREFIX,
@@ -133,6 +134,7 @@ def build_integrated_graph(
     evaluation_debug_validation: bool = False,
     debug_api: bool = False,
     evaluation_retry_invalid_response: bool = False,
+    conditional_routing: bool = False,
 ) -> CompiledStateGraph:
     """Compile the four existing agents in a fixed, guarded sequence.
 
@@ -173,7 +175,10 @@ def build_integrated_graph(
     builder.add_edge("diagnosis", "research")
     builder.add_edge("research", "modification")
     builder.add_edge("modification", "evaluation")
-    builder.add_edge("evaluation", END)
+    if conditional_routing:
+        add_routing_branches(builder, "evaluation")
+    else:
+        builder.add_edge("evaluation", END)
     return builder.compile()
 
 
@@ -191,6 +196,7 @@ def invoke_integrated_graph(
     evaluation_debug_validation: bool = False,
     debug_api: bool = False,
     evaluation_retry_invalid_response: bool = False,
+    conditional_routing: bool = False,
 ) -> DoctorState:
     """Run the fixed graph and validate both state boundaries."""
     graph = build_integrated_graph(
@@ -205,5 +211,6 @@ def invoke_integrated_graph(
         evaluation_debug_validation=evaluation_debug_validation,
         debug_api=debug_api,
         evaluation_retry_invalid_response=evaluation_retry_invalid_response,
+        conditional_routing=conditional_routing,
     )
     return invoke_doctor_graph(initial_state, graph)

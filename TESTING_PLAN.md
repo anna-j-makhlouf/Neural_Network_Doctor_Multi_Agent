@@ -479,13 +479,27 @@ Gemini request or dataset download. Run
 ### Task 15: Conditional Routing
 
 Test:
-- Continue when another experiment is allowed.
-- Stop when experiment budget is exhausted.
-- Stop when stopping criteria are met.
-- Handle missing scores.
+- Run `tests/test_conditional_routing.py` using the standalone real LangGraph
+  conditional-edge boundary. Both continue and finish terminal nodes must be
+  reached, recorded in validated state and a bounded routing trace.
+- First-experiment readiness requires a grounded, revalidated proposal and
+  trusted context, without fabricating an Evaluation Agent decision.
+- Evaluated continuation requires a measured, protocol-compatible completed
+  experiment, a validated `continue` decision, remaining budget, no blocking
+  errors or unresolved attempts, and a usable proposal.
+- Explicit stop, exhausted budget, missing evidence or proposal, invalid
+  proposal, absent decision, incompatible protocol, and unresolved/all-failed
+  attempts finish safely. Preserve metrics, history, best model, and failures.
+- The opt-in integrated edge runs after Evaluation; default integrated behavior
+  remains unchanged. Neither branch calls Keras, Gemini, or the experiment
+  tool, increments attempts, or creates experiment results.
 
 Expected result:
-Correct LangGraph routing.
+`.venv/bin/python scripts/demo_conditional_routing.py` prints the actual
+selected branch and reason for six synthetic, offline fixtures. Run
+`.venv/bin/python -m pytest tests/test_conditional_routing.py -v`, the complete
+suite, the integrated and experiment-tool demos, setup verification, and
+`git diff --check`. No model training or Gemini request occurs in routing.
 
 ### Task 16: Improvement Loop
 

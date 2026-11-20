@@ -72,13 +72,49 @@ Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
 four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
 research retrieval, Task 11 read-only LangChain tool calling, Task 12
 structured-output consolidation, the Task 13 Keras modification engine, and
-the Task 14 controlled training engine, and the opt-in Task 14.5 experiment
-tool are implemented. The repository
+the Task 14 controlled training engine, the opt-in Task 14.5 experiment
+tool, and Task 15 conditional routing are implemented. The repository
 provides a validated Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
 
-Conditional routing, autonomous improvement, and memory remain planned.
+Autonomous improvement and memory remain planned.
+
+## Conditional LangGraph Routing (Task 15)
+
+`graph/conditional_routing.py` attaches real LangGraph conditional edges to
+terminal `routing_continue` and `routing_finish` nodes. Call
+`invoke_conditional_routing_graph(state)` on an existing validated state, or
+pass `conditional_routing=True` to the integrated graph. The integrated graph's
+default sequence remains unchanged. Each branch records `routing_decision`, a
+deterministic `routing_reason`, and a bounded routing trace; finish also sets
+`stage="finished"`.
+
+Python permits **continue** for a first experiment only when a grounded,
+revalidated proposal and required model, dataset, objective, diagnosis, and
+research context are present, no attempt has started, and no evaluation
+decision or incompatible prior result is present. After a completed attempt,
+continue additionally requires the validated Evaluation Agent decision
+`continue`, comparable measured baseline and experiment protocols, a resolved
+attempt history, a usable proposal, no blocking error, and remaining budget.
+The attempt counter includes failures. An explicit `stop`, missing evidence or
+decision, invalid proposal, unresolved attempt, incompatible protocol, or
+exhausted budget routes to **finish**. A model's `continue` label alone cannot
+override these Python checks.
+
+Both branches end the current graph invocation. Routing preserves metrics,
+model references, proposals, and experiment records, and never calls Keras,
+Gemini, or the experiment tool. Task 16 can use the recorded readiness result
+to coordinate a separately authorized next attempt.
+
+```bash
+.venv/bin/python scripts/demo_conditional_routing.py
+```
+
+The offline demonstration uses clearly labeled synthetic state fixtures to
+show first readiness, evaluated continuation, explicit stop, budget
+exhaustion, missing proposals, and an unresolved attempt. It measures no new
+model performance.
 
 ## Real Keras Training and Evaluation (Task 14)
 
@@ -575,15 +611,15 @@ Python. If Gemini fails, the graph keeps fresh Python findings and a sanitized
 error, while discarding stale or rejected Gemini text. At the attempt limit,
 the final decision is always `stop`, even if Gemini suggests continuing. With
 missing evidence and attempts remaining, the decision stays `None`; no
-unsupported decision is invented. The graph does not route on that decision
-yet.
+unsupported decision is invented. The isolated Evaluation graph does not
+route on that decision; Task 15's opt-in integrated path does.
 
 The initial evaluation accepts at most twelve recorded attempts in one
 comparison. It uses the selected metric only, so it does not infer tradeoffs
 from other metrics. A single result is a measured difference, not statistical
 proof of general superiority. Task 14 supplies real controlled training
-measurements; Task 15 will use the decision for conditional routing, and Task
-16 will connect repeated experiments. No real model is evaluated in Task 7.
+measurements; Task 15 can route on the decision, and Task 16 will connect
+repeated experiments. No real model is evaluated in Task 7.
 
 To run the **live** Gemini demo intentionally:
 
@@ -673,9 +709,8 @@ that invocation. The demo labels manually supplied research excerpts, prints
 the execution trace and mock call counts, and verifies that Evaluation makes
 no Gemini call in the second scenario. It does not load, modify, or train a
 neural network. There is no integrated live-demo mode in Task 8; the isolated
-agent demos remain the explicit live checks. Task 15's conditional routing and
-Task 16's autonomous experiment loop still require real model tools and
-measured results from later tasks.
+agent demos remain the explicit live checks. Task 15 adds opt-in conditional
+routing; Task 16 must still connect an authorized repeated experiment loop.
 
 If an integrated or isolated Gemini call fails, `debug_api=True` on the graph
 builder or invoke function adds a safe diagnostic to that agent's error. The
@@ -737,8 +772,7 @@ and separately labels an illustrative history as synthetic. Task 9 does not
 load model files; `.keras` files and arbitrary uploads are outside this API.
 Inspection is metadata, not evidence that a model generalizes or improves.
 Task 10 adds retrieval over bundled troubleshooting summaries using the validated state;
-autonomous improvement still requires later conditional routing and repeated
-experiment management.
+autonomous improvement still requires repeated experiment management.
 
 ## Vectorized Research Retrieval (Task 10)
 
@@ -1000,8 +1034,8 @@ validate their related fields together to avoid duplicate entries.
 Use `invoke_doctor_graph(...)` for validated graph input and output. LangGraph
 validates Pydantic state when it enters a node, but it does not validate a
 final node's partial update before returning raw graph output. The invocation
-helper performs that final check. Conditional routing and checkpointing remain
-for later tasks.
+helper performs that final check. Task 15 adds separate opt-in conditional
+routing; checkpointing remains for a later task.
 
 Run the demonstration after installing the project:
 

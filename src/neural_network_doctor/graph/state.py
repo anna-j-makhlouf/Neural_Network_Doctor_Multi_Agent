@@ -119,7 +119,7 @@ class FailedExperiment(_StateRecord):
 class ExecutionTrace(_StateRecord):
     """One workflow node outcome; the list is replaced on each update."""
 
-    node: Literal["inspection", "diagnosis", "research", "modification", "evaluation"]
+    node: Literal["inspection", "diagnosis", "research", "modification", "evaluation", "routing"]
     received_stage: NonEmptyStr
     note: NonEmptyStr
 
@@ -150,6 +150,8 @@ class DoctorState(_StateRecord):
     evaluation_findings: list[NonEmptyStr] = Field(default_factory=list)
     evaluation_decision: Literal["continue", "stop"] | None = None
     evaluation_summary: NonEmptyStr | None = None
+    routing_decision: Literal["continue", "finish"] | None = None
+    routing_reason: NonEmptyStr | None = None
 
     baseline_metrics: StandardMetrics | None = None
     # Caller assertion: baseline training followed this protocol. Task 7
