@@ -1,0 +1,153 @@
+"""One opt-in Modification tool exchange backed by real Task 14 training.
+
+This isolated, single-use workflow is intentionally outside the four-agent
+graph. It neither routes experiments automatically nor asks Gemini to measure
+results. The bound tool accepts only an index into trusted state proposals.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool
+from pydantic import ValidationError
+
+from neural_network_doctor.graph.state import DoctorState
+from neural_network_doctor.tools.agent_tools import (
+    AgentName, build_agent_tool_registry,
+)
+from neural_network_doctor.tools.experiment_tool import (
+    EXPERIMENT_TOOL, ExperimentToolContext,
+)
+from neural_network_doctor.tools.model_training import TrainingExperimentOutcome
+from neural_network_doctor.tools.tool_execution import (
+    MAX_TOOL_RESULT_CHARS,
+    ToolExecutionError, _validate_request_content,
+)
+
+
+TOOL_REQUEST_PROMPT = (
+    "You are the Modification Agent. Choose one previously validated proposal "
+    "by requesting run_verified_experiment exactly once. Supply only the integer "
+    "proposal_index. Python owns the dataset, model, training configuration, "
+    "saved artifacts, measured metrics, and experiment budget. Do not supply "
+    "paths, code, arrays, scores, or new proposals. Do not request other tools."
+)
+
+
+@dataclass(frozen=True)
+class ExperimentToolSessionResult:
+    state: DoctorState
+    request: AIMessage
+    tool_message: ToolMessage
+    outcome: TrainingExperimentOutcome | None
+
+
+def execute_experiment_tool_call(
+    message: AIMessage, *, agent: AgentName,
+    registry: Mapping[AgentName, Sequence[BaseTool]],
+) -> ToolMessage:
+    """Validate one whole AIMessage before its sole state-changing call."""
+    if not isinstance(message, AIMessage) or message.invalid_tool_calls:
+        raise ToolExecutionError("invalid_tool_calls", "Model returned malformed tool calls.")
+    _validate_request_content(message)
+    if len(message.tool_calls) != 1:
+        raise ToolExecutionError("tool_limit", "Exactly one experiment tool call is required.")
+    if agent not in registry:
+        raise ToolExecutionError("unknown_agent", "The requesting agent has no tool permission policy.")
+    if agent != "modification":
+        raise ToolExecutionError("unauthorized_tool", "Only Modification may request an experiment.")
+    call = message.tool_calls[0]
+    name, args, identifier = call.get("name"), call.get("args"), call.get("id")
+    if (
+        not isinstance(identifier, str) or not identifier or len(identifier) > 128
+        or any(ord(char) < 32 for char in identifier)
+    ):
+        raise ToolExecutionError("missing_call_id", "A tool call has a missing or invalid ID.")
+    allowed = {item.name: item for item in registry[agent]}
+    known = {item.name for group in registry.values() for item in group}
+    if name != EXPERIMENT_TOOL or name not in allowed:
+        code = "unauthorized_tool" if name in known else "unknown_tool"
+        raise ToolExecutionError(code, "The requested tool is not allowed for this agent.")
+    if not isinstance(args, dict):
+        raise ToolExecutionError("invalid_arguments", "Tool arguments must be an object.")
+    selected = allowed[name]
+    try:
+        validated = selected.args_schema.model_validate(args)
+    except (ValidationError, TypeError, AttributeError):
+        raise ToolExecutionError("invalid_arguments", "Tool arguments do not match the allowed schema.") from None
+    try:
+        result = selected.invoke({
+            "name": name, "args": validated.model_dump(mode="python"),
+            "id": identifier, "type": "tool_call",
+        })
+    except Exception:
+        raise ToolExecutionError("tool_failed", "Approved experiment execution failed; no automatic retry was made.") from None
+    if (
+        not isinstance(result, ToolMessage) or result.tool_call_id != identifier
+        or result.name != name or result.status != "success"
+        or not isinstance(result.content, str)
+        or len(result.content) > MAX_TOOL_RESULT_CHARS
+    ):
+        raise ToolExecutionError("invalid_tool_result", "Experiment tool returned an invalid or oversized result.")
+    return result
+
+
+def invoke_experiment_tool_session(
+    context: ExperimentToolContext, *,
+    client_factory: Callable[[], BaseChatModel], enabled: bool = False,
+) -> ExperimentToolSessionResult:
+    """Perform one authorized Gemini tool-request turn with no model retry.
+
+    `enabled=True` is the caller's explicit opt-in. A context can be invoked
+    only once, even if the model request fails or the tool request is invalid.
+    No second model invocation or autonomous training round occurs here.
+    """
+    if enabled is not True:
+        raise ToolExecutionError("disabled", "Experiment tool execution is disabled by default.")
+    if type(context) is not ExperimentToolContext or not callable(client_factory):
+        raise ToolExecutionError("context", "A trusted experiment context and client factory are required.")
+    try:
+        context.claim_session()
+    except ValueError:
+        raise ToolExecutionError("session_used", "This experiment-tool session has already been used.") from None
+    try:
+        context.assert_ready()
+    except ValueError:
+        raise ToolExecutionError("not_ready", "The state cannot start a controlled experiment.") from None
+    registry = build_agent_tool_registry(
+        context.state, lambda _state: (), experiment_context=context,
+    )
+    options = [
+        {"proposal_index": index, "kind": proposal.kind}
+        for index, proposal in enumerate(context.state.proposed_modifications[:3])
+    ]
+    messages = [
+        SystemMessage(content=TOOL_REQUEST_PROMPT),
+        HumanMessage(content=json.dumps({"available_proposals": options}, separators=(",", ":"))),
+    ]
+    try:
+        client = client_factory()
+        request = client.bind_tools(registry["modification"]).invoke(
+            messages, max_output_tokens=128,
+        )
+    except Exception:
+        raise ToolExecutionError("model_request_failed", "Modification tool request failed; no training was started.") from None
+    if not isinstance(request, AIMessage):
+        raise ToolExecutionError("invalid_ai_message", "Tool request was not an AIMessage.")
+    tool_message = execute_experiment_tool_call(
+        request, agent="modification", registry=registry,
+    )
+    state = context.outcome.state if context.outcome is not None else context.state
+    try:
+        state = state.with_updates(messages=[*state.messages, request, tool_message])
+    except Exception:
+        raise ToolExecutionError("state", "Experiment trace could not be recorded in validated state.") from None
+    return ExperimentToolSessionResult(
+        state=state, request=request, tool_message=tool_message,
+        outcome=context.outcome,
+    )

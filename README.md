@@ -72,7 +72,8 @@ Diagnosis, Research, Modification, and Evaluation Agents, the Task 8
 four-agent workflow, Task 9 deterministic Keras inspection, Task 10 vectorized
 research retrieval, Task 11 read-only LangChain tool calling, Task 12
 structured-output consolidation, the Task 13 Keras modification engine, and
-the Task 14 controlled training engine are implemented. The repository
+the Task 14 controlled training engine, and the opt-in Task 14.5 experiment
+tool are implemented. The repository
 provides a validated Pydantic state, deterministic LangGraph demonstration, Keras metric
 normalizers, experiment safety interfaces, and a separate Gemini demonstration
 graph.
@@ -154,6 +155,59 @@ worse. This is one controlled validation comparison, not evidence of general
 superiority. No dataset download or Gemini call occurs. Task 15 can route on
 measured outcomes; Task 16 must define repeated experiment and best-model
 retention behavior.
+
+## Controlled Experiment Tool Calling (Task 14.5)
+
+Three distinct LangChain `@tool` functions are now registered when a trusted
+experiment context is explicitly supplied. The permission map is:
+
+| Agent | Available tools |
+| --- | --- |
+| Diagnosis | `get_verified_diagnostic_observations` |
+| Research | `retrieve_neural_network_research`, `get_verified_diagnostic_observations` |
+| Modification | `run_verified_experiment` only in an authorized session |
+| Evaluation | None |
+
+The first tool returns verified metrics and diagnosis findings already in
+`DoctorState`. The second runs the existing bounded Chroma retrieval. The
+third invokes Task 14's real baseline-versus-candidate Keras training engine;
+it is useful for measuring a proposed change and recording an actual result.
+Without a trusted experiment context, Modification retains no execution tool
+and the existing read-only Research flow is unchanged.
+
+An application must opt in to a single experiment-tool session and supply the
+already-instantiated model, verified `PreparedTrainingData`, strict
+`TrainingConfig`, validated state, and its own output directory. Gemini can
+only select `proposal_index` into that state's validated proposals. A strict
+Pydantic schema rejects extra keys, booleans, and out-of-range indices. It
+cannot supply model or dataset paths, arrays, code, epochs, seeds, or output
+locations. Python checks the agent permission, call ID, and the complete tool
+request before executing the approved LangChain tool once. A repeated or
+multi-tool training request is rejected. No failed training attempt is
+automatically retried. The existing read-only tool executor explicitly rejects
+the training tool; only the dedicated one-call experiment executor may run it.
+
+The exchange preserves the actual `AIMessage.tool_calls` request and a
+matching `ToolMessage` in the trace. The tool message contains bounded JSON
+with measured baseline and candidate metrics, selected modification kind,
+experiment number, outcome, and remaining attempt budget. Python computes all
+numbers and outcomes; raw arrays, model weights, private artifact paths, and
+training logs stay out of the tool message. Successful runs save real `.keras`
+artifacts and add an `ExperimentResult` to the validated `DoctorState`.
+Started candidate failures remain `FailedExperiment` records with no invented
+candidate score. The source Keras model is preserved.
+
+Run the offline demonstration (mocked model tool choice, real local training):
+
+```bash
+.venv/bin/python scripts/demo_experiment_tool.py
+```
+
+It uses the locally bundled scikit-learn digits dataset and prints the actual
+request/result call IDs, measured validation scores, outcome, saved artifacts,
+and state record count. It does not call Gemini or download data. This isolated
+session does not add automatic improvement routing or multiple experiments;
+one validation comparison does not establish general superiority.
 
 ## Keras Model Modification Engine (Task 13)
 

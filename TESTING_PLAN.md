@@ -439,6 +439,43 @@ protocol, without a guaranteed improvement. Run
 `.venv/bin/python scripts/demo_graph.py`,
 `.venv/bin/python scripts/verify_setup.py`, and `git diff --check`.
 
+### Task 14.5: Controlled Experiment Tool Calling
+
+Test:
+- Default registry permissions remain unchanged: Diagnosis receives verified
+  observations; Research receives retrieval and observations; Modification and
+  Evaluation receive no execution tool. An explicitly supplied trusted
+  experiment context registers exactly one additional `@tool`, named
+  `run_verified_experiment`, for Modification only. The authorized registry
+  contains exactly three distinct tool names.
+- Its strict argument schema accepts only an integer `proposal_index` into
+  validated state. Reject missing, boolean, out-of-range, or extra arguments;
+  unknown tools, unauthorized agents, malformed or duplicate call IDs, and
+  multiple training requests fail before training starts.
+- A genuine `AIMessage.tool_calls` request invokes the approved LangChain tool
+  once and produces one `ToolMessage` with the matching call ID. Repeated
+  session use, a second request, or a failure must never trigger another run.
+- The tool invokes Task 14's actual Keras fit/evaluate path on trusted arrays,
+  configuration, and output directory. Metrics and comparison outcome come
+  from Python execution; the original model remains unchanged. Saved `.keras`
+  files and JSON metadata exist before a completed `ExperimentResult` is
+  recorded. A started candidate failure records `FailedExperiment`, without
+  a candidate score or automatic retry.
+- Existing attempt budgets, proposal validation, Research tool calling, RAG,
+  structured output, Task 13 modifications, Task 14 training, and the default
+  integrated workflow continue working.
+
+Expected result:
+The default offline demonstration uses a mocked Modification Agent tool
+request and real bundled digits training. It prints one matched
+`AIMessage`/`ToolMessage` exchange and actual measured results, without a
+Gemini request or dataset download. Run
+`.venv/bin/python scripts/demo_experiment_tool.py`,
+`.venv/bin/python scripts/demo_tool_calling.py`,
+`.venv/bin/python scripts/demo_training.py`,
+`.venv/bin/python -m pytest tests/ -q`,
+`.venv/bin/python scripts/verify_setup.py`, and `git diff --check`.
+
 ### Task 15: Conditional Routing
 
 Test:

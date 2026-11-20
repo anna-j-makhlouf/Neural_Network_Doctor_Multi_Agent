@@ -9,7 +9,9 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from pydantic import ValidationError
 
-from neural_network_doctor.tools.agent_tools import AgentName
+from neural_network_doctor.tools.agent_tools import (
+    AgentName, OBSERVATION_TOOL, RETRIEVAL_TOOL,
+)
 
 
 MAX_TOOL_CALLS = 2
@@ -154,6 +156,10 @@ def execute_tool_calls(
         if not isinstance(name, str) or name not in allowed:
             code = "unauthorized_tool" if name in known else "unknown_tool"
             raise ToolExecutionError(code, "The requested tool is not allowed for this agent.")
+        if name not in (RETRIEVAL_TOOL, OBSERVATION_TOOL):
+            raise ToolExecutionError(
+                "stateful_tool", "State-changing tools require their dedicated executor."
+            )
         if name in seen_names:
             raise ToolExecutionError("duplicate_tool", "Each tool can be requested once per round.")
         if not isinstance(args, dict):

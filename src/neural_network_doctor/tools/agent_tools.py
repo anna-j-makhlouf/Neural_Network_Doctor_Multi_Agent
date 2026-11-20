@@ -1,10 +1,10 @@
-"""Small read-only LangChain tools bound to one validated DoctorState."""
+"""Agent-scoped LangChain tool registry; experiment execution is opt-in."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, ConfigDict
@@ -18,6 +18,9 @@ ResearchRetriever = Callable[[DoctorState], Sequence[ResearchSource]]
 RETRIEVAL_TOOL = "retrieve_neural_network_research"
 OBSERVATION_TOOL = "get_verified_diagnostic_observations"
 
+if TYPE_CHECKING:
+    from neural_network_doctor.tools.experiment_tool import ExperimentToolContext
+
 
 class NoToolArguments(BaseModel):
     """The model cannot choose a query, files, URLs, or retrieval settings."""
@@ -27,8 +30,9 @@ class NoToolArguments(BaseModel):
 
 def build_agent_tool_registry(
     state: DoctorState, retriever: ResearchRetriever,
+    *, experiment_context: ExperimentToolContext | None = None,
 ) -> dict[AgentName, tuple[BaseTool, ...]]:
-    """Capture trusted state; only Research is allowed to use Chroma retrieval."""
+    """Grant each agent only its tools; training requires a trusted context."""
 
     @tool(RETRIEVAL_TOOL, args_schema=NoToolArguments)
     def retrieve_neural_network_research() -> str:
@@ -54,9 +58,18 @@ def build_agent_tool_registry(
             "diagnosis_findings": [item.model_dump(mode="json") for item in state.diagnosis_findings],
         }, sort_keys=True)
 
+    modification_tools: tuple[BaseTool, ...] = ()
+    if experiment_context is not None:
+        from neural_network_doctor.tools.experiment_tool import (
+            ExperimentToolContext, make_experiment_tool,
+        )
+        if type(experiment_context) is not ExperimentToolContext or experiment_context.state != state:
+            raise ValueError("Experiment context must match the validated tool-registry state.")
+        modification_tools = (make_experiment_tool(experiment_context),)
+
     return {
         "diagnosis": (get_verified_diagnostic_observations,),
         "research": (retrieve_neural_network_research, get_verified_diagnostic_observations),
-        "modification": (),
+        "modification": modification_tools,
         "evaluation": (),
     }
