@@ -22,7 +22,6 @@ from pydantic import ValidationError
 
 from neural_network_doctor.agents.diagnosis import (
     DiagnosisReport,
-    DiagnosisValidationError,
     build_diagnosis_evidence,
     diagnosis_messages,
     has_diagnostic_measurements,
@@ -133,6 +132,8 @@ def make_diagnosis_node(
             return _failure(state, api_failure_message("Gemini rate limit or quota reached. Try again later.", "Diagnosis", error, enabled=debug_api))
         except (TimeoutError, httpx.TimeoutException) as error:
             return _failure(state, api_failure_message("Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.", "Diagnosis", error, enabled=debug_api))
+        except httpx.ConnectError as error:
+            return _failure(state, api_failure_message("Could not connect to Gemini. Check network access.", "Diagnosis", error, enabled=debug_api))
         except (GoogleInvalidRequestError, GoogleModelNotFoundError) as error:
             return _failure(state, api_failure_message("Gemini request was rejected. Check GEMINI_MODEL and the prompt.", "Diagnosis", error, enabled=debug_api))
         except GoogleAPIError as error:
@@ -141,12 +142,6 @@ def make_diagnosis_node(
             return _failure(state, api_failure_message("Gemini request failed. Check the model configuration.", "Diagnosis", error, enabled=debug_api))
         except (NotImplementedError, AttributeError):
             return _failure(state, "The selected Gemini client does not support structured diagnosis output.")
-        except DiagnosisValidationError as error:
-            return _validation_failure(
-                state, "Gemini returned an unsupported diagnosis claim.",
-                debug_validation=debug_validation, rule=error.rule,
-                reason=error.safe_reason,
-            )
         except ValidationError as error:
             return _validation_failure(
                 state, "Gemini returned an invalid diagnosis schema.",

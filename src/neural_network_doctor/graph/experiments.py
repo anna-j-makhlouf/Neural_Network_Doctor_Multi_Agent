@@ -90,3 +90,12 @@ def record_failed_experiment(state: DoctorState, error: str) -> dict[str, object
     errors = [*state.errors, f"Experiment {number} failed: {failure.error}"]
     state.with_updates(failed_experiments=failures, errors=errors)
     return {"failed_experiments": failures, "errors": errors}
+
+
+def blocking_errors(state: DoctorState) -> list[str]:
+    """Keep resolved candidate failures visible without treating them as blockers."""
+    recorded = {
+        f"Experiment {failure.experiment_number} failed: {failure.error}"
+        for failure in state.failed_experiments
+    }
+    return [error for error in state.errors if error not in recorded]

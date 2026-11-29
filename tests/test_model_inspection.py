@@ -84,8 +84,10 @@ def test_dense_only_summary_uses_actual_layer_indices_for_width_proposals() -> N
         result = {"proposals": [proposal], "summary": "A controlled width experiment is proposed."}
         assert validate_modification_report(result, state)[1][0].parameters["target_layer_index"] == index
     proposal["parameters"] = {"target_layer_index": 2, "units": 64}
-    with pytest.raises(ModificationValidationError, match="hidden Dense"):
-        validate_modification_report(result, state)
+    accepted = validate_modification_report(result, state)[1][0]
+    assert accepted.parameters["target_layer_index"] == 2
+    # Architecture compatibility is an execution boundary enforced by the
+    # model-modification engine, not a semantic judgment about LLM prose.
 
 
 def test_single_dense_sequential_has_no_hidden_width_target() -> None:

@@ -14,6 +14,7 @@ import uuid
 import json
 import math
 from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
@@ -24,7 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Valida
 from neural_network_doctor.agents.evaluation import (
     EvaluationAssessment, EvaluationEvidenceError, assess_evaluation,
 )
-from neural_network_doctor.graph.experiments import record_failed_experiment, start_experiment
+from neural_network_doctor.agents.modification import EarlyStoppingParameters, validate_modification_report
+from neural_network_doctor.graph.experiments import blocking_errors, record_failed_experiment, start_experiment
 from neural_network_doctor.graph.experiments import record_completed_experiment
 from neural_network_doctor.graph.state import (
     DoctorState, ExperimentProtocol, ExperimentResult, ModificationProposal,
@@ -293,11 +295,17 @@ def _save_run(
     count: int, elapsed: float, data: PreparedTrainingData, config: TrainingConfig,
     output_dir: Path, run_id: str, role: Literal["baseline", "candidate"],
     compilation: CompilationSettings, modification: ModelModificationResult | None,
+    *, parent_model_ref: str | None = None,
+    active_early_stopping: dict[str, object] | None = None,
 ) -> TrainingRun:
     inspection = inspect_model(model)
     metadata = _metadata(
         role, model, history, metrics, count, elapsed, data, config, compilation, modification,
     )
+    if parent_model_ref is not None:
+        metadata["parent_model_ref"] = parent_model_ref
+        metadata["trained_weights_reused"] = False
+        metadata["active_early_stopping"] = active_early_stopping
     try:
         model_ref = save_training_artifact(model, metadata, output_dir=output_dir, run_id=run_id)
     except TrainingPersistenceError:
@@ -315,6 +323,58 @@ def _save_run(
     )
 
 
+def train_baseline(
+    source_model: tf.keras.Model, *, state: DoctorState, data: PreparedTrainingData,
+    config: TrainingConfig, output_dir: Path,
+    on_event: Callable[[str], None] | None = None,
+) -> tuple[TrainingRun, DoctorState]:
+    """Train and save a fresh baseline once, before agent diagnosis."""
+    if (state.current_experiment or state.baseline_metrics is not None
+            or state.experiment_history or state.failed_experiments
+            or state.best_model_ref is not None or state.best_validation_score is not None
+            or state.baseline_protocol is not None or state.experiment_protocol is not None):
+        raise ModelTrainingError("state", "Baseline preparation requires a fresh state.")
+    _verify_data(data, config)
+    if state.dataset_ref not in (None, data.dataset_ref) or state.optimization_objective not in (None, config.objective):
+        raise ModelTrainingError("state", "Baseline configuration does not match the supplied state.")
+    try:
+        _seed(config.seed, config.deterministic)
+        model = build_fresh_supported_clone(source_model)
+        if model.count_params() > MAX_MODEL_PARAMETERS:
+            raise ModelModificationError("Baseline exceeds the parameter limit.")
+        if config.objective.metric_name == "validation_accuracy" and not model.get_compile_config().get("metrics"):
+            raise ModelModificationError("Accuracy objective requires measured accuracy.")
+        _labels_for_loss(data, model.get_compile_config()["loss"], model.output_shape[-1])
+        compilation = _settings(model, "original_model")
+        if on_event:
+            on_event("baseline training: started")
+        history, metrics, count, elapsed = _fit_and_measure(model, data, config, callbacks=())
+        baseline = _save_run(
+            model, history, metrics, count, elapsed, data, config, output_dir,
+            f"baseline-{uuid.uuid4().hex[:12]}", "baseline", compilation, None,
+        )
+        if on_event:
+            on_event("baseline training: measured and saved")
+    except ModelTrainingError:
+        raise
+    except Exception:
+        raise ModelTrainingError("baseline", "Baseline training or recording failed.") from None
+    protocol = _protocol(config, data)
+    score = getattr(metrics, config.objective.metric_name)
+    if score is None:
+        raise ModelTrainingError("baseline", "Baseline objective metric was not measured.")
+    return baseline, state.with_updates(
+        dataset_ref=data.dataset_ref, model_ref=baseline.model_ref,
+        architecture_summary=baseline.architecture_summary, training_history=history,
+        evaluation_metrics=metrics, optimization_objective=config.objective,
+        baseline_metrics=metrics, baseline_learning_rate=compilation.learning_rate,
+        best_architecture_summary=baseline.architecture_summary,
+        best_learning_rate=compilation.learning_rate,
+        baseline_protocol=protocol, experiment_protocol=protocol,
+        best_model_ref=baseline.model_ref, best_validation_score=score, stage="training",
+    )
+
+
 def run_controlled_experiment(
     source_model: tf.keras.Model,
     proposal: ModificationProposal,
@@ -324,6 +384,7 @@ def run_controlled_experiment(
     config: TrainingConfig,
     output_dir: Path,
     compilation_spec: CompilationSpec | None = None,
+    on_event: Callable[[str], None] | None = None,
 ) -> TrainingExperimentOutcome:
     """Train one fresh baseline and one validated candidate on the same split.
 
@@ -397,6 +458,8 @@ def run_controlled_experiment(
     )
     uid = uuid.uuid4().hex[:12]
     try:
+        if on_event:
+            on_event("baseline training: started")
         base_history, base_metrics, base_count, base_elapsed = _fit_and_measure(
             baseline_model, data, config, callbacks=(),
         )
@@ -404,6 +467,8 @@ def run_controlled_experiment(
             baseline_model, base_history, base_metrics, base_count, base_elapsed,
             data, config, output_dir, f"baseline-{uid}", "baseline", baseline_compilation, None,
         )
+        if on_event:
+            on_event("baseline training: measured and saved")
     except ModelTrainingError:
         raise
     except KeyboardInterrupt:
@@ -420,6 +485,7 @@ def run_controlled_experiment(
         evaluation_metrics=baseline.metrics,
         optimization_objective=config.objective,
         baseline_metrics=baseline.metrics,
+        baseline_learning_rate=baseline.compilation.learning_rate,
         baseline_protocol=protocol,
         experiment_protocol=protocol,
         stage="training",
@@ -431,6 +497,8 @@ def run_controlled_experiment(
     try:
         _verify_data(data, config)
         candidate_model = candidate_modification.model
+        if on_event:
+            on_event("candidate training: started")
         cand_history, cand_metrics, cand_count, cand_elapsed = _fit_and_measure(
             candidate_model, data, config, callbacks=candidate_modification.callbacks,
         )
@@ -439,6 +507,8 @@ def run_controlled_experiment(
             data, config, output_dir, f"experiment-001-{uid}", "candidate",
             candidate_modification.compilation, candidate_modification,
         )
+        if on_event:
+            on_event("candidate training: measured and saved")
         result = ExperimentResult(
             experiment_number=started.current_experiment,
             validation_metrics=candidate.metrics,
@@ -523,6 +593,25 @@ def _verified_saved_run(
         ) from None
 
 
+def _verified_active_stopping(state: DoctorState, model_ref: str) -> dict[str, object] | None:
+    """Derive callback lineage from recorded attempts, not an untrusted path."""
+    results = {item.model_ref: item.experiment_number for item in state.experiment_history if item.model_ref}
+    attempts = {item.experiment_number: item for item in state.attempted_modifications}
+    visited: set[str] = set()
+    current = model_ref
+    while current != state.model_ref:
+        if current in visited or len(visited) >= 3:
+            raise ValueError("Invalid candidate ancestry")
+        visited.add(current)
+        attempt = attempts[results[current]]
+        if attempt.status != "completed" or not attempt.parent_model_ref:
+            raise ValueError("Candidate ancestry is incomplete")
+        if attempt.proposal.kind == "early_stopping":
+            return EarlyStoppingParameters.model_validate(attempt.proposal.parameters).model_dump(mode="python")
+        current = attempt.parent_model_ref
+    return None
+
+
 def run_continued_experiment(
     source_model: tf.keras.Model,
     proposal: ModificationProposal,
@@ -532,6 +621,8 @@ def run_continued_experiment(
     config: TrainingConfig,
     output_dir: Path,
     compilation_spec: CompilationSpec | None = None,
+    on_event: Callable[[str], None] | None = None,
+    allow_first_attempt: bool = False,
 ) -> ContinuedTrainingOutcome:
     """Train one fresh candidate against a persisted, already measured baseline.
 
@@ -546,11 +637,13 @@ def run_continued_experiment(
     except Exception:
         raise ModelTrainingError("state", "Experiment state failed validation.") from None
     if (
-        state.current_experiment < 1 or not state.experiment_history
+        (state.current_experiment < 1 and not allow_first_attempt)
+        or (state.current_experiment > 0 and not (state.experiment_history or state.failed_experiments))
+        or (state.current_experiment == 0 and (state.experiment_history or state.failed_experiments))
         or state.baseline_metrics is None or state.baseline_protocol is None
         or state.experiment_protocol is None or state.model_ref is None
         or state.optimization_objective != config.objective
-        or state.dataset_ref != data.dataset_ref or state.errors
+        or state.dataset_ref != data.dataset_ref or blocking_errors(state)
     ):
         raise ModelTrainingError("state", "A completed, measured baseline and prior experiment are required.")
     if state.current_experiment >= state.max_experiments:
@@ -562,21 +655,35 @@ def run_continued_experiment(
     try:
         state.baseline_protocol.assert_compatible(protocol)
         state.experiment_protocol.assert_compatible(protocol)
-        assessment_before = assess_evaluation(state)
+        assessment_before = assess_evaluation(state) if state.current_experiment else None
     except (ValueError, EvaluationEvidenceError):
         raise ModelTrainingError("protocol", "Existing experiment measurements are not comparable.") from None
-    best = assessment_before.best_referenced
-    if best is None:
+    best = assessment_before.best_referenced if assessment_before else None
+    if state.current_experiment and best is None:
         raise ModelTrainingError("artifact", "No verified best-model reference is available.")
     baseline_metadata = _verified_saved_run(
         state.model_ref, state.baseline_metrics, role="baseline",
         data=data, config=config, output_dir=output_dir,
     )
+    prior_metadata: dict[str, dict[str, object]] = {}
     for previous in state.experiment_history:
-        _verified_saved_run(
+        metadata = _verified_saved_run(
             previous.model_ref, previous.validation_metrics, role="candidate",
             data=data, config=config, output_dir=output_dir,
         )
+        if previous.model_ref is not None:
+            prior_metadata[previous.model_ref] = metadata
+    try:
+        if proposal not in state.proposed_modifications:
+            raise ValueError("Proposal is absent from state")
+        _, checked = validate_modification_report({
+            "proposals": [proposal.model_dump(mode="python")],
+            "summary": "A proposed candidate.",
+        }, state)
+        if checked != [proposal]:
+            raise ValueError("Proposal does not match its validated representation")
+    except (TypeError, ValueError):
+        raise ModelTrainingError("modification", "The proposed candidate failed parameter validation.") from None
     try:
         _seed(config.seed, config.deterministic)
         fresh_baseline_template = build_fresh_supported_clone(
@@ -603,12 +710,60 @@ def run_continued_experiment(
             )
         ):
             raise ModelModificationError("Source compilation differs from the measured baseline.")
-        _seed(config.seed, config.deterministic)
-        modification = apply_model_modification(
-            fresh_baseline_template, proposal, state=state,
-        )
     except (ModelModificationError, ModelTrainingError, TypeError, ValueError):
-        raise ModelTrainingError("modification", "The source model or proposed candidate is unsupported.") from None
+        raise ModelTrainingError("modification", "The source model or baseline configuration is unsupported.") from None
+
+    parent_ref = state.model_ref
+    active_early_stopping: dict[str, object] | None = None
+    if state.build_on_best and best is not None and best.model_ref != state.model_ref:
+        parent_ref = best.model_ref
+        try:
+            parent_metadata = prior_metadata[parent_ref]
+            parent_compilation = parent_metadata["compilation"]
+            if (not isinstance(parent_compilation, dict)
+                    or parent_compilation.get("optimizer") != actual.optimizer
+                    or parent_compilation.get("loss") != actual.loss
+                    or parent_compilation.get("metrics") != list(actual.metrics)):
+                raise ValueError("Parent compilation is incompatible")
+            parent_rate = float(parent_compilation["learning_rate"])
+            if not math.isfinite(parent_rate) or not 0 < parent_rate <= 0.1:
+                raise ValueError("Parent learning rate is unsupported")
+            if (state.best_learning_rate is None
+                    or not math.isclose(parent_rate, state.best_learning_rate, rel_tol=1e-7, abs_tol=1e-9)
+                    or parent_metadata.get("architecture_summary") != state.best_architecture_summary):
+                raise ValueError("Parent configuration differs from recorded best state")
+            parent_number = next(item.experiment_number for item in state.experiment_history if item.model_ref == parent_ref)
+            parent_attempt = next(item for item in state.attempted_modifications if item.experiment_number == parent_number)
+            if parent_metadata.get("parent_model_ref") != parent_attempt.parent_model_ref:
+                raise ValueError("Parent ancestry differs from recorded attempt")
+            parent_model = tf.keras.models.load_model(parent_ref, compile=False, safe_mode=True)
+            optimizer_config = source_model.optimizer.get_config()
+            optimizer_config["learning_rate"] = parent_rate
+            parent_model.compile(
+                optimizer=type(source_model.optimizer).from_config(optimizer_config),
+                loss=actual.loss, metrics=list(actual.metrics),
+                run_eagerly=False, steps_per_execution=1, jit_compile=False,
+            )
+            _seed(config.seed, config.deterministic)
+            fresh_baseline_template = build_fresh_supported_clone(parent_model)
+            inherited = parent_metadata.get("active_early_stopping")
+            active_early_stopping = _verified_active_stopping(state, parent_ref)
+            if inherited != active_early_stopping:
+                raise ValueError("Parent callback differs from recorded ancestry")
+        except (KeyError, ValueError, TypeError, AttributeError, StopIteration, ModelModificationError):
+            raise ModelTrainingError("artifact", "The best configuration could not be safely reconstructed.") from None
+    try:
+        _seed(config.seed, config.deterministic)
+        modification_state = state.with_updates(
+            architecture_summary=inspect_model(fresh_baseline_template).architecture_summary,
+            model_ref=parent_ref,
+        ) if state.build_on_best else state
+        modification = apply_model_modification(fresh_baseline_template, proposal, state=modification_state)
+    except (ModelModificationError, TypeError, ValueError):
+        safe = "The proposed candidate is unsupported for this model."
+        started = state.with_updates(**start_experiment(state))
+        failed = started.with_updates(**record_failed_experiment(started, safe))
+        return ContinuedTrainingOutcome(candidate=None, state=failed, assessment=None, error=safe)
     if (
         modification.model is fresh_baseline_template
         or (proposal.kind == "layer_width" and modification.weight_policy != "fresh_initialization")
@@ -626,8 +781,8 @@ def run_continued_experiment(
         raise ModelTrainingError("initialization", "Candidate initial weights differ from the fresh baseline.")
     _labels_for_loss(data, modification.compilation.loss, modification.model.output_shape[-1])
     prior_best_state = state.with_updates(
-        best_model_ref=best.model_ref,
-        best_validation_score=float(best.score),
+        best_model_ref=best.model_ref if best is not None else state.model_ref,
+        best_validation_score=float(best.score) if best is not None else getattr(state.baseline_metrics, config.objective.metric_name),
     )
     try:
         started = prior_best_state.with_updates(**start_experiment(prior_best_state))
@@ -635,15 +790,32 @@ def run_continued_experiment(
         raise ModelTrainingError("budget", "A subsequent candidate attempt could not be started.") from None
     try:
         _verify_data(data, config)
+        if on_event:
+            on_event("candidate training: started")
+        callbacks = modification.callbacks
+        if state.build_on_best:
+            if proposal.kind == "early_stopping":
+                active_early_stopping = dict(modification.parameters)
+            elif active_early_stopping is not None:
+                stopping = EarlyStoppingParameters.model_validate(active_early_stopping)
+                callbacks = (*callbacks, tf.keras.callbacks.EarlyStopping(
+                    monitor=stopping.monitor, patience=stopping.patience,
+                    restore_best_weights=stopping.restore_best_weights,
+                    mode="min" if stopping.monitor == "val_loss" else "max",
+                ))
         history, metrics, count, elapsed = _fit_and_measure(
-            modification.model, data, config, callbacks=modification.callbacks,
+            modification.model, data, config, callbacks=callbacks,
         )
         candidate = _save_run(
             modification.model, history, metrics, count, elapsed,
             data, config, output_dir,
             f"experiment-{started.current_experiment:03d}-{uuid.uuid4().hex[:12]}",
             "candidate", modification.compilation, modification,
+            parent_model_ref=parent_ref if state.build_on_best else None,
+            active_early_stopping=active_early_stopping,
         )
+        if on_event:
+            on_event("candidate training: measured and saved")
         result = ExperimentResult(
             experiment_number=started.current_experiment,
             validation_metrics=candidate.metrics,

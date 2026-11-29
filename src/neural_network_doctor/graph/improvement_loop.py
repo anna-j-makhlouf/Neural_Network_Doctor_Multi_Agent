@@ -15,6 +15,7 @@ from pathlib import Path
 
 import tensorflow as tf
 from langchain_core.language_models import BaseChatModel
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from neural_network_doctor.agents.research import ResearchSource
@@ -26,14 +27,16 @@ from neural_network_doctor.graph.evaluation_workflow import make_evaluation_node
 from neural_network_doctor.graph.experiment_tool_workflow import invoke_experiment_tool_session
 from neural_network_doctor.graph.integrated_workflow import _traced
 from neural_network_doctor.graph.modification_workflow import make_modification_node
+from neural_network_doctor.graph.memory import thread_config
+from neural_network_doctor.graph.experiments import blocking_errors
 from neural_network_doctor.graph.research_workflow import make_research_node
 from neural_network_doctor.graph.state import (
     AttemptedModification, DoctorState, ExecutionTrace,
 )
 from neural_network_doctor.tools.experiment_tool import (
-    ContinuedExperimentToolContext, ExperimentToolContext,
+    BaselineReadyExperimentToolContext, ContinuedExperimentToolContext, ExperimentToolContext,
 )
-from neural_network_doctor.tools.model_training import TrainingConfig, TrainingRun
+from neural_network_doctor.tools.model_training import ModelTrainingError, TrainingConfig, TrainingRun, train_baseline
 from neural_network_doctor.tools.tool_execution import ToolExecutionError
 from neural_network_doctor.tools.training_data import PreparedTrainingData
 
@@ -68,6 +71,9 @@ class ImprovementLoopResult:
     attempts: tuple[LoopAttempt, ...]
     route_history: tuple[LoopRoute, ...]
     baseline_run: TrainingRun | None
+    agent_history: tuple[dict[str, object], ...] = ()
+    checkpoint_graph: object | None = None
+    thread_id: str | None = None
 
 
 @dataclass
@@ -77,8 +83,10 @@ class _Runtime:
     config: TrainingConfig
     output_dir: Path
     experiment_client_factory: Callable[[], BaseChatModel]
+    on_event: Callable[[str], None] | None = None
     attempts: list[LoopAttempt] = field(default_factory=list)
     routes: list[LoopRoute] = field(default_factory=list)
+    agent_history: list[dict[str, object]] = field(default_factory=list)
     baseline_run: TrainingRun | None = None
 
 
@@ -87,7 +95,11 @@ def _signature(proposal: object) -> tuple[object, ...]:
 
 
 def _available_indices(state: DoctorState) -> tuple[int, ...]:
-    attempted = {_signature(item.proposal) for item in state.attempted_modifications}
+    attempted = {
+        _signature(item.proposal) for item in state.attempted_modifications
+        if not state.build_on_best or item.parent_model_ref is None
+        or item.parent_model_ref == state.best_model_ref
+    }
     seen: set[tuple[object, ...]] = set()
     indices: list[int] = []
     for index in usable_proposal_indices(state):
@@ -139,10 +151,12 @@ def _attempt_node(runtime: _Runtime):
             return {"errors": [*state.errors, "No authorized, untried experiment is available."]}
         trusted = dict(
             state=state, source_model=runtime.source_model, data=runtime.data,
-            config=runtime.config, output_dir=runtime.output_dir,
+            config=runtime.config, output_dir=runtime.output_dir, on_event=runtime.on_event,
         )
         context = (
-            ExperimentToolContext(**trusted, allowed_indices=available)
+            (BaselineReadyExperimentToolContext(**trusted, allowed_indices=available)
+             if state.baseline_metrics is not None else
+             ExperimentToolContext(**trusted, allowed_indices=available))
             if state.current_experiment == 0
             else ContinuedExperimentToolContext(**trusted, allowed_indices=available)
         )
@@ -163,6 +177,7 @@ def _attempt_node(runtime: _Runtime):
                     AttemptedModification(
                         experiment_number=measured.current_experiment,
                         proposal=state.proposed_modifications[selected], status=status,
+                        parent_model_ref=state.best_model_ref if state.build_on_best else None,
                     ),
                 ])
                 if isinstance(context.outcome, object) and hasattr(context.outcome, "baseline"):
@@ -170,6 +185,11 @@ def _attempt_node(runtime: _Runtime):
                 measured = measured.with_updates(**_best_fields(
                     measured, runtime, context.outcome.assessment,
                 ))
+                if context.outcome.candidate is not None and measured.best_model_ref == context.outcome.candidate.model_ref:
+                    measured = measured.with_updates(
+                        best_architecture_summary=context.outcome.candidate.architecture_summary,
+                        best_learning_rate=context.outcome.candidate.compilation.learning_rate,
+                    )
                 runtime.attempts.append(LoopAttempt(
                     experiment_number=measured.current_experiment,
                     proposal_index=selected,
@@ -198,11 +218,17 @@ def _attempt_node(runtime: _Runtime):
                 AttemptedModification(
                     experiment_number=measured.current_experiment,
                     proposal=state.proposed_modifications[selected], status=status,
+                    parent_model_ref=state.best_model_ref if state.build_on_best else None,
                 ),
             ])
             measured = measured.with_updates(**_best_fields(
                 measured, runtime, session.outcome.assessment,
             ))
+            if session.outcome.candidate is not None and measured.best_model_ref == session.outcome.candidate.model_ref:
+                measured = measured.with_updates(
+                    best_architecture_summary=session.outcome.candidate.architecture_summary,
+                    best_learning_rate=session.outcome.candidate.compilation.learning_rate,
+                )
             runtime.attempts.append(LoopAttempt(
                 experiment_number=measured.current_experiment,
                 proposal_index=selected,
@@ -284,6 +310,8 @@ def _final_report(state: DoctorState) -> str:
     for attempted in state.attempted_modifications:
         number, proposal = attempted.experiment_number, attempted.proposal
         change = f"Attempt {number}: {proposal.kind} {proposal.parameters}."
+        if attempted.parent_model_ref is not None:
+            change += f" Parent configuration: {attempted.parent_model_ref}; trained from scratch."
         if number in completed and baseline is not None and objective is not None:
             result = completed[number]
             score = getattr(result.validation_metrics, metric)
@@ -315,11 +343,15 @@ def invoke_improvement_loop(
     research_sources: Sequence[ResearchSource] = (),
     research_retriever: Callable[[DoctorState], Sequence[ResearchSource]] | None = None,
     research_tool_calling: bool = False,
+    on_event: Callable[[str], None] | None = None,
+    checkpointer: InMemorySaver | None = None,
+    thread_id: str | None = None,
 ) -> ImprovementLoopResult:
     """Run at most three distinct authorized attempts through a real graph.
 
     With ``run_agents=True``, existing Diagnosis, Research, and Modification
-    nodes generate grounded proposals once. Otherwise caller supplies existing
+    nodes generate proposals and revisit them after each continuing evaluation.
+    Otherwise caller supplies existing
     validated agent outputs. The Evaluation Agent runs after every successful
     candidate. No client is created unless explicitly supplied by the caller.
     """
@@ -336,30 +368,89 @@ def invoke_improvement_loop(
         diagnosis_client_factory, research_client_factory, modification_client_factory,
     )):
         raise ImprovementLoopError("Agent client factories are required when agent preparation is enabled.")
+    if (checkpointer is None) != (thread_id is None) or (
+        checkpointer is not None and not isinstance(checkpointer, InMemorySaver)
+    ):
+        raise ImprovementLoopError("Supply an in-memory checkpointer and thread ID together.")
+    checkpoint_config = thread_config(thread_id) if thread_id is not None else None
+    if checkpointer is not None and checkpointer.get_tuple(checkpoint_config) is not None:
+        raise ImprovementLoopError("This thread already has a checkpoint; starting again could repeat work.")
     try:
         initial_state = DoctorState.model_validate_json(initial_state.model_dump_json(warnings="error"))
     except Exception:
         raise ImprovementLoopError("Initial experiment state failed validation.") from None
-    runtime = _Runtime(source_model, data, config, output_dir, experiment_client_factory)
+    def emit(event: str) -> None:
+        if on_event is not None:
+            try:
+                on_event(event)
+            except Exception:
+                # Display callbacks cannot invalidate an already measured run.
+                pass
+
+    runtime = _Runtime(source_model, data, config, output_dir, experiment_client_factory, emit)
+    history_fields = {
+        "diagnosis": ("diagnosis_findings", "diagnosis_summary"),
+        "research": ("research_evidence", "research_summary"),
+        "modification": ("proposed_modifications", "modification_summary"),
+        "evaluation": ("evaluation_findings", "evaluation_summary", "evaluation_decision"),
+    }
+
+    def observed(name: str, node: Callable) -> Callable:
+        def run(state: DoctorState) -> dict[str, object]:
+            emit(f"{name}: started; attempts used: {state.current_experiment}")
+            result = node(state)
+            if name in history_fields:
+                record: dict[str, object] = {
+                    "agent": name,
+                    "iteration": state.current_experiment if name == "evaluation" else state.current_experiment + 1,
+                    "status": result["execution_trace"][-1].note,
+                }
+                for field_name in history_fields[name]:
+                    value = result.get(field_name)
+                    record[field_name] = [
+                        item.model_dump(mode="json") if hasattr(item, "model_dump") else item
+                        for item in value
+                    ] if isinstance(value, list) else value
+                runtime.agent_history.append(record)
+            emit(f"{name}: finished")
+            return result
+        return run
+
     builder = StateGraph(DoctorState)
-    builder.add_node("route", _route_node(runtime))
-    builder.add_node("experiment", _attempt_node(runtime))
-    builder.add_node("evaluation", _traced("evaluation", make_evaluation_node(evaluation_client_factory)))
+    builder.add_node("route", observed("routing", _route_node(runtime)))
+    builder.add_node("experiment", observed("experiment", _attempt_node(runtime)))
+    builder.add_node("evaluation", observed("evaluation", _traced("evaluation", make_evaluation_node(evaluation_client_factory))))
     builder.add_node("finalize", lambda state: {
         "stage": "finished", "final_report": _final_report(state),
     })
     if run_agents:
-        builder.add_node("diagnosis", _traced("diagnosis", make_diagnosis_node(diagnosis_client_factory)))
-        builder.add_node("research", _traced("research", make_research_node(
+        def baseline_node(state: DoctorState) -> dict[str, object]:
+            try:
+                baseline, prepared = train_baseline(
+                    source_model, state=state.with_updates(build_on_best=True), data=data, config=config,
+                    output_dir=output_dir, on_event=emit,
+                )
+                runtime.baseline_run = baseline
+                return _state_changes(state, prepared)
+            except ModelTrainingError as error:
+                return {"errors": [*state.errors, f"Baseline: {error.safe_reason}"],
+                        "evaluation_metrics": None, "training_history": None}
+
+        builder.add_node("baseline", observed("baseline", baseline_node))
+        builder.add_node("diagnosis", observed("diagnosis", _traced("diagnosis", make_diagnosis_node(diagnosis_client_factory))))
+        builder.add_node("research", observed("research", _traced("research", make_research_node(
             research_sources, research_client_factory,
             source_provider=None if research_tool_calling else research_retriever,
             tool_calling=research_tool_calling,
             tool_retriever=research_retriever if research_tool_calling else None,
-        )))
-        builder.add_node("modification", _traced("modification", make_modification_node(
+        ))))
+        builder.add_node("modification", observed("modification", _traced("modification", make_modification_node(
             modification_client_factory,
-        )))
-        builder.add_edge(START, "diagnosis")
+        ))))
+        builder.add_edge(START, "baseline")
+        builder.add_conditional_edges("baseline", lambda state: "finalize" if blocking_errors(state) else "diagnosis", {
+            "finalize": "finalize", "diagnosis": "diagnosis",
+        })
         builder.add_edge("diagnosis", "research")
         builder.add_edge("research", "modification")
         builder.add_edge("modification", "route")
@@ -368,14 +459,25 @@ def invoke_improvement_loop(
     builder.add_conditional_edges("route", lambda state: state.routing_decision, {
         "continue": "experiment", "finish": "finalize",
     })
-    builder.add_conditional_edges("experiment", lambda state: "route" if state.errors else "evaluation", {
+    builder.add_conditional_edges("experiment", lambda state: "route" if blocking_errors(state) else "evaluation", {
         "route": "route", "evaluation": "evaluation",
     })
-    builder.add_edge("evaluation", "route")
+    if run_agents:
+        builder.add_conditional_edges("evaluation", lambda state: (
+            "diagnosis" if state.evaluation_decision == "continue"
+            and not blocking_errors(state)
+            and state.current_experiment < min(state.max_experiments, MAX_LOOP_ATTEMPTS)
+            else "route"
+        ), {"diagnosis": "diagnosis", "route": "route"})
+    else:
+        builder.add_edge("evaluation", "route")
     builder.add_edge("finalize", END)
-    graph = builder.compile()
-    final = DoctorState.model_validate(graph.invoke(initial_state, config={"recursion_limit": 32}))
+    graph = builder.compile(checkpointer=checkpointer)
+    graph_config = {"recursion_limit": 32, **(checkpoint_config or {})}
+    final = DoctorState.model_validate(graph.invoke(initial_state, config=graph_config))
     return ImprovementLoopResult(
         state=final, attempts=tuple(runtime.attempts),
         route_history=tuple(runtime.routes), baseline_run=runtime.baseline_run,
+        agent_history=tuple(runtime.agent_history),
+        checkpoint_graph=graph if checkpointer is not None else None, thread_id=thread_id,
     )

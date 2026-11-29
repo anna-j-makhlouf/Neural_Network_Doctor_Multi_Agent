@@ -85,6 +85,7 @@ class AttemptedModification(_StateRecord):
     experiment_number: PositiveInt
     proposal: ModificationProposal
     status: Literal["completed", "failed"]
+    parent_model_ref: NonEmptyStr | None = None
 
 
 class ExperimentProtocol(_StateRecord):
@@ -163,6 +164,10 @@ class DoctorState(_StateRecord):
     routing_reason: NonEmptyStr | None = None
 
     baseline_metrics: StandardMetrics | None = None
+    baseline_learning_rate: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    build_on_best: StrictBool = False
+    best_architecture_summary: NonEmptyStr | None = None
+    best_learning_rate: Annotated[FiniteFloat, Field(gt=0)] | None = None
     # Caller assertion: baseline training followed this protocol. Task 7
     # requires it for comparison but cannot independently verify the claim.
     baseline_protocol: ExperimentProtocol | None = None

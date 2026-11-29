@@ -1,6 +1,11 @@
 
 # AI Neural Network Doctor — Testing Plan
 
+The local browser and restricted upload boundary can be checked without API
+calls using `.venv/bin/python -m pytest tests/test_browser_app.py tests/test_user_inputs.py tests/test_live_runner.py -q`.
+These tests use synthetic fixtures. The uploaded model is a template; baseline
+and candidates are initialized from scratch.
+
 ## Objective
 
 Verify each component independently before integrating it into the full multi-agent system.
@@ -88,19 +93,13 @@ Test:
   recent loss increases, missing metrics, nonfinite input rejection, and
   bounded long-history payloads.
 - Source separation among baseline, latest evaluation, and training history.
-- Source-specific metric and gap claims, architecture counts, precise numeric
-  rounding, and nonfinite claims in structured output.
-- Mocked possible overfitting and difficulty fitting a task, with conservative
-  certainty and no fabricated metrics.
+- Source-labelled measurements and computed gaps in the supplied evidence;
+  agent interpretations may be inaccurate and are not treated as measurements.
 - Native structured-output invocation, schema validation, duplicate collapse,
-  serialization, unsupported numerical and architecture claims, and confirmed
-  causal-claim rejection.
-- Optional safe debug output distinguishes schema errors, parser failures,
-  numerical claims, source attribution, architecture claims, and certainty;
+  and serialization.
+- Optional safe debug output distinguishes schema and parser failures;
   production errors contain no response text or credentials.
-- Equivalent percentage wording and explicit unknown architecture statements
-  are accepted when supported; fabricated values and unsupported assertions
-  remain rejected.
+- Schema-valid claims are retained without semantic fact-checking.
 - No-model-call insufficient-evidence behavior, safe provider errors, retry
   cleanup of diagnosis errors and stale warnings, and preservation of unrelated
   `DoctorState` fields.
@@ -120,8 +119,7 @@ Test:
 - Validated caller-supplied source IDs, metadata, excerpt lengths, duplicates,
   and obvious instruction attempts.
 - Structured recommendations with known source IDs, exact supporting quotes,
-  related diagnosis issues, conditional or experimental proposed actions, and
-  original references. A later `if` clause alone must not satisfy this rule.
+  and original references; recommendation wording is not semantically policed.
 - Diagnosis prompt limits for finding count, issue, evidence, and summary;
   verify exact-boundary content is preserved and oversized input fails before
   Gemini without changing the original diagnosis.
@@ -141,9 +139,9 @@ for a deliberate live call; mocked tests do not establish scientific validity.
 
 Test:
 - All five exact parameter contracts, type and range boundaries, nonfinite
-  values, unknown keys, unsupported kinds, and code or file instructions.
-- Research index validation, cited recommendation kind and current diagnosis
-  matching, duplicate collapse, empty valid reports, and layer-index evidence.
+  values, unknown keys, and unsupported kinds. Prose is never executed.
+- Research index validation, duplicate collapse, empty valid reports, and
+  model compatibility checks at the execution boundary.
 - Bounded prompt fields without truncation; untrusted text remains data.
 - Isolated graph state replacement, retries, missing-input warnings, provider
   failures, credential-safe errors, and preservation of experiment state.
@@ -166,14 +164,12 @@ Test:
   epoch budget, seed, and initialization; reject missing or mismatched evidence.
 - Separate best measured candidate from best referenced model, including a
   winning result without a model reference and inconsistent prior best fields.
-- No Gemini call for missing baseline, objective, completed results, or
+- No Gemini call for missing baseline, objective, resolved attempts, or
   comparable protocol; pending attempts and exhausted budgets.
-- Structured interpretation validation, unsupported numerical and metric
-  claims, deterministic stop override, provider failures, retries, stale-text
+- Structured interpretation parsing, deterministic stop override, provider failures, retries, stale-text
   clearing, and preservation of upstream and experiment state.
-- Opt-in safe validation diagnostics for schema, parser, numerical, winner,
-  outcome, and wording failures; regression checks for valid negated cautions
-  and general resource constraints without exposing response text.
+- Opt-in safe validation diagnostics for schema and parser failures without
+  exposing response text; agent prose is not fact-checked.
 - Field-specific prompt examples validated against the report schema; at most
   one opt-in correction call for rejected structured output, with a fixed
   rule-specific instruction and no retry for provider failures.
@@ -294,7 +290,7 @@ Test:
   safely before evidence reaches Research.
 - Retrieval runs after Diagnosis through the Task 10 Chroma index. Its exact
   `ResearchSource` records reach the final structured Research invocation;
-  original source-ID, quotation, and scientific validators remain active.
+  original source-ID and quotation checks remain active.
 - Missing diagnosis, empty index, no relevant results, no model tool request,
   invalid final report, timeout, and another final tool request cannot create
   evidence or trigger Modification.
@@ -319,8 +315,8 @@ Test:
   field rejection, nested records, JSON round trips, and explicit empty lists.
 - Diagnosis and Research output limits against the next agent's input limits;
   oversize output is rejected without silent truncation.
-- Pydantic-valid but unsupported diagnosis measurements, Research source IDs
-  and exact quotes, Modification grounding, and Evaluation outcome claims.
+- Pydantic-valid agent reasoning is retained; Research source IDs and exact
+  quotes and Modification parameter contracts are checked.
 - Five supported modification kinds with exact future-engine parameter types;
   reject unsupported kinds, extra keys, Boolean numeric values, NaN, infinity,
   out-of-range values, unsupported layers, and invalid evidence indices.
@@ -332,8 +328,8 @@ Test:
   integrity, and Evaluation's opt-in bounded correction continue to pass.
 
 Expected result:
-Strict Pydantic and scientific validation, sanitized stage errors, and no
-untrusted downstream evidence. Run `.venv/bin/python -m pytest tests/ -q` and
+Strict Pydantic and operational validation, sanitized stage errors, and
+Python-owned measurements; agent reasoning can be wrong. Run `.venv/bin/python -m pytest tests/ -q` and
 `.venv/bin/python scripts/demo_structured_outputs.py`; the demonstration uses
 synthetic records and scripted responses only. Task 13 revalidates accepted
 `ModificationProposal` objects before applying real Keras changes.

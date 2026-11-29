@@ -61,11 +61,11 @@ def build_agent_tool_registry(
     modification_tools: tuple[BaseTool, ...] = ()
     if experiment_context is not None:
         from neural_network_doctor.tools.experiment_tool import (
-            ContinuedExperimentToolContext, ExperimentToolContext,
+            BaselineReadyExperimentToolContext, ContinuedExperimentToolContext, ExperimentToolContext,
             make_experiment_tool,
         )
         if type(experiment_context) not in (
-            ExperimentToolContext, ContinuedExperimentToolContext,
+            ExperimentToolContext, ContinuedExperimentToolContext, BaselineReadyExperimentToolContext,
         ) or experiment_context.state != state:
             raise ValueError("Experiment context must match the validated tool-registry state.")
         modification_tools = (make_experiment_tool(experiment_context),)

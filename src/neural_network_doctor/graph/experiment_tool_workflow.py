@@ -21,7 +21,7 @@ from neural_network_doctor.tools.agent_tools import (
     AgentName, build_agent_tool_registry,
 )
 from neural_network_doctor.tools.experiment_tool import (
-    EXPERIMENT_TOOL, ContinuedExperimentToolContext, ExperimentToolContext,
+    EXPERIMENT_TOOL, BaselineReadyExperimentToolContext, ContinuedExperimentToolContext, ExperimentToolContext,
 )
 from neural_network_doctor.tools.model_training import (
     ContinuedTrainingOutcome, TrainingExperimentOutcome,
@@ -35,7 +35,11 @@ from neural_network_doctor.tools.tool_execution import (
 TOOL_REQUEST_PROMPT = (
     "You are the Modification Agent. Choose one previously validated proposal "
     "by requesting run_verified_experiment exactly once. Supply only the integer "
-    "proposal_index. Python owns the dataset, model, training configuration, "
+    "proposal_index. Each candidate is trained from scratch, never using prior "
+    "trained weights. When build_on_best is true, it starts from the best measured "
+    "configuration and adds the selected operation; otherwise it starts from the "
+    "original baseline configuration. Consider the parameters, previous results, and "
+    "baseline learning rate when choosing. Python owns the dataset, model, training configuration, "
     "saved artifacts, measured metrics, and experiment budget. Do not supply "
     "paths, code, arrays, scores, or new proposals. Do not request other tools."
 )
@@ -112,7 +116,7 @@ def invoke_experiment_tool_session(
     if enabled is not True:
         raise ToolExecutionError("disabled", "Experiment tool execution is disabled by default.")
     if type(context) not in (
-        ExperimentToolContext, ContinuedExperimentToolContext,
+        ExperimentToolContext, ContinuedExperimentToolContext, BaselineReadyExperimentToolContext,
     ) or not callable(client_factory):
         raise ToolExecutionError("context", "A trusted experiment context and client factory are required.")
     try:
@@ -127,13 +131,31 @@ def invoke_experiment_tool_session(
         context.state, lambda _state: (), experiment_context=context,
     )
     options = [
-        {"proposal_index": index, "kind": proposal.kind}
+        {"proposal_index": index, "kind": proposal.kind,
+         "parameters": proposal.parameters, "rationale": proposal.rationale}
         for index in context.available_indices
         for proposal in (context.state.proposed_modifications[index],)
     ]
+    try:
+        baseline_learning_rate = float(context.source_model.optimizer.learning_rate.numpy())
+    except (AttributeError, TypeError, ValueError):
+        baseline_learning_rate = None
     messages = [
         SystemMessage(content=TOOL_REQUEST_PROMPT),
-        HumanMessage(content=json.dumps({"available_proposals": options}, separators=(",", ":"))),
+        HumanMessage(content=json.dumps({
+            "available_proposals": options,
+            "baseline_learning_rate": baseline_learning_rate,
+            "build_on_best": context.state.build_on_best,
+            "best_learning_rate": context.state.best_learning_rate,
+            "best_architecture_summary": context.state.best_architecture_summary,
+            "previous_attempts": [item.model_dump(mode="json") for item in context.state.attempted_modifications[-3:]],
+            "measured_results": [
+                {"experiment_number": item.experiment_number,
+                 "validation_metrics": item.validation_metrics.model_dump(mode="json", exclude_none=True)}
+                for item in context.state.experiment_history[-3:]
+            ],
+            "remaining_attempts": context.state.max_experiments - context.state.current_experiment,
+        }, separators=(",", ":"), allow_nan=False)),
     ]
     try:
         client = client_factory()

@@ -150,17 +150,21 @@ control. A model request may select only a previously validated proposal
 index. The demo scripts its LLM decisions offline; Keras training, validation
 measurements, persistence, and comparison are real.
 
-The first attempt uses the Task 14 fresh-baseline path. Later attempts reuse
-the measured and saved baseline while constructing independent candidates
-from the original source template under the same verified split and protocol.
+With real agents enabled, the loop trains and saves the baseline before
+Diagnosis and uses it for the first and later candidates. The scripted path
+can still use Task 14's combined first baseline/candidate operation. Later
+attempts reuse the measured baseline and, in real-agent mode, build on the
+best measured configuration under the same verified split and protocol.
 They never inherit a previous candidate's trained weights. A new, authorized
 single-use tool context is required for each attempted candidate. The loop
 records each attempted proposal deterministically and refuses repeats or
 stale indices. At most three attempts are started, including failures, and a
 smaller validated state budget takes precedence.
 
-After each measured candidate, Python's existing assessor compares its
-validation metric with the baseline and earlier candidates. The validated
+After each resolved candidate, Python's existing assessor compares available
+measurements with the baseline and earlier candidates. A failed candidate has
+no score; Evaluation can recommend a separate next attempt using the saved
+baseline. The structured
 Evaluation Agent may recommend continuing or stopping; Task 15's real
 LangGraph conditional edges enforce budget, evidence, protocol, and error
 checks. An untried proposal must still be available for another attempt.
@@ -198,7 +202,7 @@ Python permits **continue** for a first experiment only when a grounded,
 revalidated proposal and required model, dataset, objective, diagnosis, and
 research context are present, no attempt has started, and no evaluation
 decision or incompatible prior result is present. After a completed attempt,
-continue additionally requires the validated Evaluation Agent decision
+continue additionally requires the structured Evaluation Agent decision
 `continue`, comparable measured baseline and experiment protocols, a resolved
 attempt history, a usable proposal, no blocking error, and remaining budget.
 The attempt counter includes failures. An explicit `stop`, missing evidence or
@@ -430,10 +434,10 @@ before recording an experiment.
 
 ## Structured Output Contracts (Task 12)
 
-Task 12 consolidates the Pydantic schemas and scientific validators developed
+Task 12 consolidates the Pydantic schemas developed
 in Tasks 4–8. Each Gemini agent uses `with_structured_output(ReportSchema,
 method="json_schema")`. The report must first pass its strict Pydantic schema
-and then its agent-specific evidence checks before its contents enter
+and applicable source and execution checks before its contents enter
 `DoctorState`. Unknown fields, missing required fields, wrong types, and invalid
 labels are rejected. Rejected output yields a sanitized stage error; it does
 not become downstream evidence. The existing Task 11 tool-call trace stays
@@ -464,19 +468,17 @@ Modification supports `learning_rate` (`value` > 0 and <= 0.1), `dropout`
 layer), and `early_stopping` (`monitor` is `val_loss` or `val_accuracy`,
 `patience` 1–10, and a Boolean `restore_best_weights`). Parameter schemas
 reject extra keys, Boolean substitutes for numbers, NaN, and infinity. A
-proposal must cite an existing research evidence index that supports its kind.
+proposal must cite an existing research evidence index.
 It is a proposal only: the Task 13 engine consumes these checked
 `ModificationProposal` objects and validates them again at the execution
 boundary before modifying a model.
 
 Python owns measurements, experiment comparisons, outcomes, best-model
 selection, and the attempt budget. The Evaluation report supplies only bounded
-qualitative interpretation; contradictions are rejected, and the exhausted
-budget always forces `stop`. A valid output format alone does not establish
-scientific support: Diagnosis checks observed metrics and source attribution,
-Research checks supplied source IDs and exact quotations, and Modification
-checks grounding and safe parameters. These checks are deliberately narrower
-than a general natural-language fact checker.
+qualitative interpretation, and the exhausted budget always forces `stop`.
+Agent prose is not fact-checked and may contain incorrect claims. Research
+checks supplied source IDs and exact quotations; Modification checks indices
+and safe parameters. Measured values and model selection remain Python-owned.
 
 Run the fully offline contract demonstration with synthetic, pre-existing
 experiment records:
@@ -486,7 +488,7 @@ experiment records:
 ```
 
 Expected output includes one valid report per agent, a rejected malformed
-Diagnosis report, a rejected schema-valid fabricated metric claim, and a
+Diagnosis report, preserved schema-valid agent reasoning, and a
 successful `DoctorState` JSON round trip. No Gemini request or model training
 occurs.
 
@@ -513,10 +515,8 @@ The isolated graph in `src/neural_network_doctor/graph/diagnosis_workflow.py`
 uses the existing Gemini client factory and native JSON-schema structured
 output with a 512-token response budget. The response is validated as a
 `DiagnosisReport`, using the existing
-`DiagnosisFinding` schema. It rejects malformed findings, unsupported numeric
-claims (with at most 0.0005 tolerance, reduced for more precise claims),
-metric/value and source mismatches in direct statements, unprovided architecture
-terms or counts, and confirmed causal interpretations where detectable. Rejected output
+`DiagnosisFinding` schema. It rejects malformed structured findings, not
+scientific interpretations. Rejected output
 becomes a safe error and clears stale findings. A successful retry replaces the
 finding list, removes duplicates, and clears prior diagnosis errors while
 preserving errors from other stages. `DoctorState.diagnosis_summary` stores the
@@ -532,10 +532,8 @@ could yield a finding shaped like:
 
 `suspected` means an interpretation consistent with the observations;
 `confirmed` is reserved for directly observed facts, such as one measured
-metric being below another. A gap alone does not prove a cause. The validator
-is a narrow check for obvious unsupported claims, not a general fact checker;
-it cannot verify all natural-language statements or that paired input metrics
-truly came from comparable runs. The caller must provide trustworthy metric
+metric being below another. A gap alone does not prove a cause. These labels are
+the agent's claims and are not independently verified. The caller must provide trustworthy metric
 provenance. Truncated prose and omitted middle epochs may hide useful context;
 the result should acknowledge that limitation. There are no model inspection,
 dataset loading, training, or
@@ -555,15 +553,10 @@ Task 3 Gemini demonstration graphs remain separate.
 If a live diagnosis is rejected by validation, run the demo explicitly with
 `python scripts/demo_diagnosis.py --debug-validation`. This opt-in mode still
 makes a live Gemini request. It prints a rule code and safe reason for a schema
-or evidence rejection, including Pydantic errors wrapped by LangChain's parser,
+or parsing rejection, including Pydantic errors wrapped by LangChain's parser,
 without printing the response, input data, or API key.
-Ordinary runs keep a short sanitized error. For example, `metric_value` means
-a quoted metric was not measured in its stated source; `source_attribution`
-means a metric was supplied by more than one source without a source label.
-The validator accepts accuracy values written as percentages and accuracy
-gaps written as percentage points. It also accepts explicit statements that
-an architecture detail was not specified, while rejecting claims that an
-unprovided component is present or absent.
+Ordinary runs keep a short sanitized error. This mode does not judge the
+scientific correctness of prose.
 
 ## Research Agent (Task 5)
 
@@ -584,11 +577,8 @@ explicitly before retrying.
 Its structured `ResearchReport` can contain at most three recommendations.
 Each one must name a supplied source ID and diagnosis issue, copy a short exact
 supporting quote from that source excerpt, and explain why it is relevant.
-The validator rejects unknown IDs, missing quotes, invented URLs, DOIs or
-publication years in model prose, and claims of guaranteed improvement.
-Recommendations for suspected diagnoses must propose an experiment or put a
-condition before the proposed action. A later conditional clause about how a
-technique works does not qualify. Validated
+The validator rejects unknown IDs and quotes absent from the supplied excerpt.
+It does not judge recommendations or guarantees in the agent's prose. Validated
 results become `DoctorState.research_evidence`; their `source` field is built
 from the **original supplied** ID, title, and reference. For example, output
 may recommend *consider testing dropout* with a supporting excerpt and the
@@ -612,9 +602,7 @@ support, a recommendation with its supplied reference. The script exits
 nonzero on an API or validation failure. Routine pytest tests use mocks.
 Exact quote matching and source ID checks cannot prove that a recommendation
 is scientifically sound or relevant; the caller must vet source provenance,
-and later evaluation must measure any model-specific effect. The action
-wording check uses a restricted set of opening phrases; rephrase other valid
-conditional recommendations as an explicit experiment if they are rejected.
+and later evaluation must measure any model-specific effect.
 
 ## Modification Agent (Task 6)
 
@@ -624,10 +612,7 @@ objective from `DoctorState`. It sends bounded JSON to Gemini and requests a
 structured `ModificationReport` with at most three `GroundedModification`
 entries. Each entry has a supported kind, exact parameter set, rationale, and
 index into the supplied research-evidence list. The validator checks that the
-index exists, that a Task 5 `For <issue>:` prefix matches a current diagnosis
-when present, and that the cited recommendation itself names the proposed
-kind. It ignores the cited excerpt and rationale when checking the kind. A
-valid keyword and index do not prove scientific relevance.
+index exists; it does not judge whether the rationale supports the proposal.
 
 | Kind | Exact parameters | Prototype limits |
 |---|---|---|
@@ -638,14 +623,9 @@ valid keyword and index do not prove scientific relevance.
 | `early_stopping` | `monitor`, `patience`, `restore_best_weights` | `val_loss` or `val_accuracy`; integer patience `1..10`; boolean restore flag |
 
 Parameter validation rejects extra or missing keys, strings in numeric
-fields, nonfinite values, booleans as integers, unsupported kinds, and
-code, file instructions, unsupported architecture or optimizer operations,
-invented citations, numerical claims in prose, and guaranteed-improvement
-claims. Numerical settings belong in the structured parameters. A
-`layer_width` proposal also requires an architecture summary explicitly saying
-`Dense-only Sequential` and naming the target as `Layer index N: hidden Dense`.
-This conservative text convention prevents the agent from guessing an index;
-it is not a substitute for inspecting the actual model.
+fields, nonfinite values, booleans as integers, and unsupported kinds.
+Explanatory prose is not executed. The model modification engine checks that
+a `layer_width` target actually is a supported hidden Dense layer.
 
 The input limits are five diagnosis findings (300 characters per issue and
 1,200 per evidence text), 1,500 characters each for diagnosis and architecture
@@ -684,7 +664,9 @@ decimal subtraction from the supplied finite values, so an accuracy change
 from `0.72` to `0.79` is reported as `+0.07`, or `+7` percentage points.
 Equal scores are ties. Candidate selection keeps the baseline or earliest
 better experiment on a tie. Failed attempts have no comparison score and still
-consume attempt budget.
+consume attempt budget. If every resolved attempt failed, the explicit
+`no_completed_experiments` interpretation preserves the baseline and gives
+Evaluation the option to recommend a different experiment.
 
 `DoctorState.baseline_protocol` is an optional, backward-compatible
 `ExperimentProtocol` assertion supplied by the caller. A comparison requires
@@ -708,9 +690,8 @@ When comparable results exist, Gemini receives only Python-calculated scores,
 differences, outcome labels, the best measured candidate label, and attempt
 counts. It does not receive model paths or raw failure messages. Its structured
 `EvaluationReport` supplies a qualitative interpretation and a suggested
-continue/stop decision. Python verifies the interpretation label and rejects
-numerical, unsupported metric, citation, guaranteed-improvement, or model
-operation claims in Gemini prose. Trusted numeric findings always come from
+continue/stop decision. Python does not verify the agent's prose or its
+interpretation label. Trusted numeric findings always come from
 Python. If Gemini fails, the graph keeps fresh Python findings and a sanitized
 error, while discarding stale or rejected Gemini text. At the attempt limit,
 the final decision is always `stop`, even if Gemini suggests continuing. With
@@ -741,19 +722,14 @@ If the live demo rejects a structured response, run it deliberately with
 `.venv/bin/python scripts/demo_evaluation.py --debug-validation`. This makes
 a live Gemini request and prints a safe validation rule and reason without the
 raw response, input values, or credentials. Ordinary runs keep sanitized
-errors. Diagnostics distinguish Pydantic schema failures, parser failures,
-incorrect outcome labels, numeric claims, invented winners, unsupported
-experiment claims, metric scope, and unsupported outcome wording. The wording
-checks allow cautions such as “not statistically proven,” “no model was
-trained,” “best measured candidate needs confirmation,” and a plain statement
-that an unprovided metric was not measured. The exact cause of
-a particular live rejection remains unknown until its safe rule is captured.
+errors. Diagnostics distinguish Pydantic schema failures and parser failures.
+They do not establish whether natural-language claims are correct.
 
 The Evaluation prompt now defines each `EvaluationReport` field, tells Gemini
 to copy Python's `verified_interpretation`, and gives qualitative examples for
 different verified outcomes. An optional `retry_invalid_response=True` (or
 `--retry-invalid-response` in the Evaluation demo) permits **one** correction
-call after a rejected claim, schema, or parse result. That call receives the
+call after a schema or parse failure. That call receives the
 verified input again plus a fixed instruction for the failed validation rule;
 it never receives the rejected response or provider error text. The default
 remains one inference. Authentication, quota, service, and timeout failures do
@@ -935,11 +911,11 @@ directory. It checks ingestion, retrieval, provenance, and schema compatibility;
 it does not establish semantic retrieval quality. It makes no Gemini call or
 embedding-model download.
 
-For an optional local semantic search, manually install the embedding package
-and explicitly download the model once:
+For local semantic search, install the project requirements and explicitly
+download the embedding model once:
 
 ```bash
-.venv/bin/python -m pip install 'sentence-transformers>=3,<6'
+.venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu", trust_remote_code=False)'
 .venv/bin/python scripts/demo_rag.py --real-local
 ```
@@ -982,7 +958,7 @@ LangChain tool through `BaseTool.invoke()` and receives a genuine `ToolMessage`
 with the original `tool_call_id`. The final Gemini invocation receives the AI and Tool messages
 and the same retrieved excerpts in the existing Research input. The original
 `ResearchReport` Pydantic schema, source-ID checks, exact supporting-quote
-checks, and conditional recommendation rules still decide whether evidence
+checks decide whether evidence
 enters `DoctorState`. The Research tool never accepts a model-selected query,
 file path, URL, or shell command.
 
@@ -1288,3 +1264,37 @@ Do not commit credentials or execute untrusted uploaded code.
 COE548 — Large Language Models
 
 Final project deadline: December 5, 2026.
+
+## Experimental local browser interface
+
+After installing `requirements.txt` and preparing the local RAG index as
+described above, run `.venv/bin/streamlit run app.py`. The current interface
+offers a CPU-friendly sklearn-digits preset and makes live Gemini calls
+when Start is pressed. It permits one to three candidate experiments and at
+most six model invocations per permitted attempt; results can be worse than
+the baseline. The baseline is
+trained once before diagnosis and reused for the controlled comparison.
+Each candidate applies one proposed change to the best measured configuration
+so far. Candidates are freshly initialized and trained under the same split
+and budget; prior trained weights are not carried forward. If no candidate
+beats the baseline, the next candidate starts from the baseline configuration.
+The interface can maximize validation accuracy or minimize validation loss;
+L2 changes are not comparable under this engine's validation-loss objective.
+Live run status is held in server memory. Completed or partially completed
+graph results are also saved under `artifacts/live_doctor_runs`; after restart,
+the UI can replay a saved summary by run ID without resuming training or
+calling Gemini. This replay is not checkpoint resumption.
+New runs reserve a separate test split and evaluate the selected model on it
+once after validation-based selection; the test score does not select models.
+The interface also accepts a restricted `.keras` Sequential Dense/Dropout
+model template and numeric `.npz` with exactly `x` (2-D features) and `y`
+(1-D contiguous integer class indices starting at zero). Files are limited to
+64 MB each. Custom objects, custom code, pre-existing layer regularizers,
+unsupported layers and pickle datasets are rejected. Inputs are copied to a
+temporary directory and normally removed when the runner exits; an abrupt
+process termination may leave that temporary directory behind. Uploaded model
+weights are **not** used as the baseline: this engine
+rebuilds the architecture and trains baseline and candidates from scratch.
+Inputs must meet the existing bounded training and classification constraints.
+The upload path and complete live browser journey have offline tests but have
+not been verified together with live Gemini.

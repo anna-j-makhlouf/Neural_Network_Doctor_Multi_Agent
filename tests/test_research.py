@@ -213,15 +213,10 @@ def test_multiple_sources_and_duplicate_recommendations() -> None:
 
 @pytest.mark.parametrize("change", [
     {"source_id": "invented"},
-    {"related_issue": "Confirmed overfitting"},
     {"supporting_quote": "This source proves a model improvement"},
     {"supporting_quote": "a"},
-    {"recommendation": "This will improve validation accuracy."},
-    {"recommendation": "Read https://invented.example/paper"},
-    {"recommendation": "Add dropout immediately."},
-    {"supporting_rationale": "A paper from 2025 proves this."},
 ])
-def test_unsupported_recommendations_are_rejected(change: dict[str, str]) -> None:
+def test_fabricated_source_provenance_is_rejected(change: dict[str, str]) -> None:
     item = {**_recommendation(), **change}
     with pytest.raises(ResearchValidationError):
         validate_research_report(_report([item]), _state(), [_source()])
@@ -233,12 +228,25 @@ def test_unsupported_recommendations_are_rejected(change: dict[str, str]) -> Non
     "Add dropout because it could reduce overfitting.",
     "If overfitting is confirmed, document the result, use dropout.",
 ])
-def test_suspected_issue_rejects_conditional_words_outside_proposed_action(
+def test_research_wording_is_preserved_without_semantic_approval(
     recommendation: str,
 ) -> None:
     item = {**_recommendation(), "recommendation": recommendation}
-    with pytest.raises(ResearchValidationError, match="conditional or experimental action"):
-        validate_research_report(_report([item]), _state(), [_source()])
+    report, evidence = validate_research_report(_report([item]), _state(), [_source()])
+    assert report.recommendations[0].recommendation == recommendation
+    assert recommendation in evidence[0].recommendation
+
+
+@pytest.mark.parametrize("change", [
+    {"related_issue": "A differently worded hypothesis"},
+    {"recommendation": "This will improve validation accuracy."},
+    {"recommendation": "Read https://invented.example/paper"},
+    {"supporting_rationale": "A paper from 2025 proves this."},
+])
+def test_research_interpretation_is_not_rejected_for_wording(change: dict[str, str]) -> None:
+    item = {**_recommendation(), **change}
+    report, evidence = validate_research_report(_report([item]), _state(), [_source()])
+    assert report.recommendations and evidence
 
 
 @pytest.mark.parametrize("recommendation", [

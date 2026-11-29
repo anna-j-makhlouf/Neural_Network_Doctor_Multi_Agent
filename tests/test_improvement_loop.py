@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 import tensorflow as tf
 from langchain_core.messages import AIMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
 
 from neural_network_doctor.agents.modification import validate_modification_report
 from neural_network_doctor.agents.research import ResearchSource
@@ -129,6 +130,45 @@ def _evaluation_client(decisions: list[str]) -> MagicMock:
 
     client.with_structured_output.return_value.invoke.side_effect = response
     return client
+
+
+def test_progress_events_follow_real_loop_stages(tmp_path: Path) -> None:
+    model, data, state, config, output_dir = _small_fixture(tmp_path, max_experiments=1)
+    events: list[str] = []
+    result = invoke_improvement_loop(
+        state, source_model=model, data=data, config=config, output_dir=output_dir,
+        authorized=True, experiment_client_factory=lambda: _tool_client([0]),
+        evaluation_client_factory=lambda: _evaluation_client(["stop"]),
+        on_event=events.append, checkpointer=InMemorySaver(), thread_id="trained-run",
+    )
+    assert len(result.state.experiment_history) == 1
+    assert events.index("experiment: started; attempts used: 0") < events.index("experiment: finished")
+    assert events.index("baseline training: measured and saved") < events.index("candidate training: started")
+    assert events.index("candidate training: measured and saved") < events.index("experiment: finished")
+    assert events.index("experiment: finished") < events.index("evaluation: started; attempts used: 1")
+    assert events[-1] == "routing: finished"
+    snapshot = result.checkpoint_graph.get_state({"configurable": {"thread_id": "trained-run"}})
+    assert snapshot.values["current_experiment"] == 1
+    assert snapshot.values["best_model_ref"] == result.state.best_model_ref
+
+
+def test_loop_checkpoints_are_isolated_and_cannot_be_replayed(tmp_path: Path) -> None:
+    model, data, state, config, output_dir = _small_fixture(tmp_path)
+    state = state.with_updates(proposed_modifications=[])
+    saver = InMemorySaver()
+    tool, evaluator = MagicMock(), MagicMock()
+    kwargs = dict(source_model=model, data=data, config=config, output_dir=output_dir,
+                  authorized=True, experiment_client_factory=tool,
+                  evaluation_client_factory=evaluator, checkpointer=saver)
+    first = invoke_improvement_loop(state, thread_id="first", **kwargs)
+    second = invoke_improvement_loop(state.with_updates(dataset_summary="second session"),
+                                     thread_id="second", **kwargs)
+    assert first.checkpoint_graph.get_state({"configurable": {"thread_id": "first"}}).values["dataset_summary"] is None
+    assert second.checkpoint_graph.get_state({"configurable": {"thread_id": "second"}}).values["dataset_summary"] == "second session"
+    with pytest.raises(ImprovementLoopError, match="already has a checkpoint"):
+        invoke_improvement_loop(state, thread_id="first", **kwargs)
+    tool.assert_not_called()
+    evaluator.assert_not_called()
 
 
 def _run(
@@ -313,7 +353,7 @@ def test_failed_candidate_is_counted_once_and_baseline_artifact_is_retained(
         state, source_model=model, data=data, config=config, output_dir=output_dir,
         authorized=True,
         experiment_client_factory=lambda: tool_client,
-        evaluation_client_factory=lambda: _evaluation_client(["continue"]),
+        evaluation_client_factory=lambda: _evaluation_client(["stop"]),
     )
     final = result.state
     assert final.current_experiment == 1
@@ -331,6 +371,43 @@ def test_failed_candidate_is_counted_once_and_baseline_artifact_is_retained(
     tool_messages = [item for item in final.messages if isinstance(item, ToolMessage)]
     assert len(tool_messages) == 1
     assert json.loads(tool_messages[0].content)["candidate_validation_accuracy"] is None
+
+
+def test_failed_first_candidate_can_be_followed_by_new_experiment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import neural_network_doctor.tools.model_training as training_engine
+    from neural_network_doctor.tools.training_persistence import TrainingPersistenceError
+
+    original_save = training_engine.save_training_artifact
+    baseline_saves = []
+    failed_once = False
+
+    def save_once_failing(model, metadata, *, output_dir, run_id):
+        nonlocal failed_once
+        if run_id.startswith("baseline-"):
+            baseline_saves.append(run_id)
+        if run_id.startswith("experiment-") and not failed_once:
+            failed_once = True
+            raise TrainingPersistenceError("injected candidate failure")
+        return original_save(model, metadata, output_dir=output_dir, run_id=run_id)
+
+    monkeypatch.setattr(training_engine, "save_training_artifact", save_once_failing)
+    model, data, state, config, output_dir = _small_fixture(tmp_path, max_experiments=2)
+    tool = _tool_client([0, 1])
+    evaluator = _evaluation_client(["continue", "stop"])
+    result = invoke_improvement_loop(
+        state, source_model=model, data=data, config=config, output_dir=output_dir,
+        authorized=True, experiment_client_factory=lambda: tool,
+        evaluation_client_factory=lambda: evaluator,
+    )
+    assert len(baseline_saves) == 1
+    assert result.state.current_experiment == 2
+    assert [item.experiment_number for item in result.state.failed_experiments] == [1]
+    assert [item.experiment_number for item in result.state.experiment_history] == [2]
+    assert [item.status for item in result.state.attempted_modifications] == ["failed", "completed"]
+    assert result.state.routing_decision == "finish"
+    assert Path(result.state.best_model_ref).is_file()
 
 
 def test_measured_attempt_is_accounted_when_tool_result_validation_fails(
@@ -374,7 +451,32 @@ def test_default_three_attempt_budget_prevents_a_fourth_tool_call(tmp_path: Path
     assert tool_client.bind_tools.return_value.invoke.call_count == 3
 
 
-def test_existing_agents_feed_two_real_authorized_experiments(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_existing_agents_feed_two_real_authorized_experiments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_first: bool,
+) -> None:
+    import neural_network_doctor.tools.model_training as training_engine
+    from neural_network_doctor.tools.training_persistence import TrainingPersistenceError
+
+    fit_models = []
+    original_fit = training_engine._fit_and_measure
+
+    def count_fit(model, *args, **kwargs):
+        fit_models.append(model)
+        return original_fit(model, *args, **kwargs)
+
+    monkeypatch.setattr(training_engine, "_fit_and_measure", count_fit)
+    original_save = training_engine.save_training_artifact
+    injected = False
+
+    def save_with_optional_failure(model, metadata, *, output_dir, run_id):
+        nonlocal injected
+        if fail_first and run_id.startswith("experiment-") and not injected:
+            injected = True
+            raise TrainingPersistenceError("injected first candidate failure")
+        return original_save(model, metadata, output_dir=output_dir, run_id=run_id)
+
+    monkeypatch.setattr(training_engine, "save_training_artifact", save_with_optional_failure)
     model, data, state, config, output_dir = _small_fixture(tmp_path)
     state = state.with_updates(evaluation_metrics=StandardMetrics(
         training_accuracy=0.7, validation_accuracy=0.5,
@@ -421,6 +523,7 @@ def test_existing_agents_feed_two_real_authorized_experiments(tmp_path: Path) ->
         client.with_structured_output.return_value.invoke.return_value = response
         clients[name] = client
     tool = _tool_client([0, 1])
+    evaluator = _evaluation_client(["continue", "stop"])
     result = invoke_improvement_loop(
         state, source_model=model, data=data, config=config, output_dir=output_dir,
         authorized=True, run_agents=True, research_sources=(source,),
@@ -428,18 +531,103 @@ def test_existing_agents_feed_two_real_authorized_experiments(tmp_path: Path) ->
         research_client_factory=lambda: clients["research"],
         modification_client_factory=lambda: clients["modification"],
         experiment_client_factory=lambda: tool,
-        evaluation_client_factory=lambda: _evaluation_client(["continue", "stop"]),
+        evaluation_client_factory=lambda: evaluator,
+        checkpointer=InMemorySaver(), thread_id="agent-loop",
     )
     assert result.state.current_experiment == 2, result.state.errors
-    assert len(result.state.experiment_history) == 2
+    assert len(result.state.experiment_history) == (1 if fail_first else 2)
+    assert len(result.state.failed_experiments) == (1 if fail_first else 0)
+    assert len(fit_models) == 3  # one baseline and two independent candidates
+    saved = result.checkpoint_graph.get_state({"configurable": {"thread_id": "agent-loop"}})
+    assert saved.values["current_experiment"] == 2
+    first_diagnosis = clients["diagnosis"].with_structured_output.return_value.invoke.call_args_list[0]
+    first_evidence = json.loads(first_diagnosis.args[0][1].content)
+    assert first_evidence["baseline_evaluation"]["metrics"]["validation_accuracy"] == result.baseline_run.metrics.validation_accuracy
+    assert result.state.baseline_metrics == result.baseline_run.metrics
     assert [item.parameters["rate"] for item in result.state.proposed_modifications] == [0.2, 0.1]
     assert [entry.node for entry in result.state.execution_trace if entry.node in (
         "diagnosis", "research", "modification", "experiment", "evaluation",
     )] == ["diagnosis", "research", "modification", "experiment", "evaluation",
-           "experiment", "evaluation"]
+           "diagnosis", "research", "modification", "experiment", "evaluation"]
+    second_diagnosis = clients["diagnosis"].with_structured_output.return_value.invoke.call_args_list[1]
+    feedback = json.loads(second_diagnosis.args[0][1].content)["experiment_feedback"]
+    if fail_first:
+        assert feedback["failed"][0]["experiment_number"] == 1
+        assert feedback["measurements"] == []
+    else:
+        assert feedback["measurements"][0]["experiment_number"] == 1
+    second_modification = clients["modification"].with_structured_output.return_value.invoke.call_args_list[1]
+    assert json.loads(second_modification.args[0][1].content)["previous_attempts"][0]["experiment_number"] == 1
     assert result.state.routing_decision == "finish"
     assert len(result.attempts) == 2
     assert Path(result.state.best_model_ref).is_file()
+
+
+def test_baseline_is_retained_when_diagnosis_has_no_findings(tmp_path: Path) -> None:
+    model, data, state, config, output_dir = _small_fixture(tmp_path)
+    diagnosis = MagicMock()
+    diagnosis.with_structured_output.return_value.invoke.return_value = {
+        "findings": [], "summary": "No issue was identified."
+    }
+    research, modification, tool, evaluator = (MagicMock() for _ in range(4))
+    result = invoke_improvement_loop(
+        state, source_model=model, data=data, config=config, output_dir=output_dir,
+        authorized=True, run_agents=True,
+        diagnosis_client_factory=lambda: diagnosis, research_client_factory=research,
+        modification_client_factory=modification, experiment_client_factory=tool,
+        evaluation_client_factory=evaluator,
+    )
+    assert result.baseline_run is not None
+    assert result.state.current_experiment == 0
+    assert result.state.best_model_ref == result.baseline_run.model_ref
+    assert Path(result.state.best_model_ref).is_file()
+    research.assert_not_called()
+    modification.assert_not_called()
+    tool.assert_not_called()
+
+
+def test_unsupported_candidate_is_recorded_against_saved_baseline(tmp_path: Path) -> None:
+    from neural_network_doctor.tools.model_training import train_baseline, run_continued_experiment
+
+    model, data, state, config, output_dir = _small_fixture(tmp_path)
+    baseline, state = train_baseline(model, state=state, data=data, config=config, output_dir=output_dir)
+    proposal = ModificationProposal(
+        kind="layer_width", parameters={"target_layer_index": 1, "units": 8},
+        rationale="Try changing the output layer width.", research_evidence_index=0,
+    )
+    state = state.with_updates(proposed_modifications=[proposal])
+    outcome = run_continued_experiment(
+        model, proposal, state=state, data=data, config=config, output_dir=output_dir,
+        allow_first_attempt=True,
+    )
+    assert outcome.candidate is None
+    assert outcome.state.current_experiment == 1
+    assert len(outcome.state.failed_experiments) == 1
+    assert not outcome.state.experiment_history
+    assert outcome.state.best_model_ref == baseline.model_ref
+
+
+def test_uploaded_template_can_run_controlled_baseline_and_candidate(tmp_path: Path) -> None:
+    from neural_network_doctor.tools.model_training import run_controlled_experiment
+    from neural_network_doctor.tools.user_inputs import load_model_template, load_numpy_dataset
+
+    model, data, state, config, output_dir = _small_fixture(tmp_path)
+    model_path, data_path = tmp_path / "model.keras", tmp_path / "dataset.npz"
+    model.save(model_path)
+    x = np.concatenate((data.x_train, data.x_val))
+    y = np.concatenate((data.y_train, data.y_val))
+    np.savez_compressed(data_path, x=x, y=y)
+    loaded_model = load_model_template(model_path)
+    loaded_x, loaded_y = load_numpy_dataset(data_path)
+    loaded_data = prepare_training_data(loaded_x, loaded_y, seed=11, dataset_ref=data.dataset_ref)
+    loaded_config = config.model_copy(update={"validation_split_ref": loaded_data.validation_split_ref})
+    outcome = run_controlled_experiment(
+        loaded_model, state.proposed_modifications[0], state=state, data=loaded_data,
+        config=loaded_config, output_dir=output_dir,
+    )
+    assert outcome.candidate is not None
+    assert Path(outcome.baseline.model_ref).is_file()
+    assert Path(outcome.candidate.model_ref).is_file()
 
 
 def test_unresolved_or_invalid_plan_stops_before_any_tool_request(tmp_path: Path) -> None:

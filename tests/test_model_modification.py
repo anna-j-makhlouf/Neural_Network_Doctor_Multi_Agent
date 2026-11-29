@@ -382,13 +382,13 @@ def test_proposal_must_be_in_current_state(model: tf.keras.Sequential) -> None:
         apply_model_modification(model, proposal, state=state)
 
 
-def test_proposal_requires_current_research_support(model: tf.keras.Sequential) -> None:
+def test_proposal_can_execute_with_indexed_research_despite_different_wording(model: tf.keras.Sequential) -> None:
     proposal = _proposal("dropout")
     state = _state(model, proposal).with_updates(research_evidence=[ResearchEvidence(
         source="course_note", recommendation="For Possible model issue: Consider early stopping."
     )])
-    with pytest.raises(ModelModificationError):
-        apply_model_modification(model, proposal, state=state)
+    result = apply_model_modification(model, proposal, state=state)
+    assert result.model is not model
 
 
 def test_proposal_requires_research_index(model: tf.keras.Sequential) -> None:

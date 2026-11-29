@@ -36,7 +36,7 @@ def test_missing_diagnosis_field_blocks_research_and_modification() -> None:
     assert "No finding was supplied." not in " ".join(result.errors)
 
 
-def test_schema_valid_but_invented_diagnosis_metric_blocks_downstream() -> None:
+def test_schema_valid_diagnosis_reasoning_is_preserved_for_downstream_agents() -> None:
     clients = mocked_clients()
     clients[0].with_structured_output.return_value.invoke.return_value = {
         "findings": [{
@@ -47,10 +47,10 @@ def test_schema_valid_but_invented_diagnosis_metric_blocks_downstream() -> None:
         "summary": "The latest evaluation may indicate a gap.",
     }
     _, result, calls = _run(clients)
-    assert calls == (1, 0, 0, 0)
-    assert not result.diagnosis_findings
-    assert not result.research_evidence
-    assert any(error.startswith("Diagnosis: ") for error in result.errors)
+    assert calls == (1, 1, 1, 0)
+    assert result.diagnosis_findings[0].evidence == "Latest evaluation validation accuracy is 0.99."
+    assert result.research_evidence
+    assert not any(error.startswith("Diagnosis: ") for error in result.errors)
 
 
 def test_invalid_research_quote_preserves_diagnosis_and_blocks_modification() -> None:
@@ -83,9 +83,9 @@ def test_contradictory_evaluation_prose_cannot_change_python_verified_values() -
     response["summary"] = "Validation accuracy reached 0.99."
     initial, result, calls = _run(clients, with_history=True)
     assert calls == (1, 1, 1, 1)
-    assert any(error.startswith("Evaluation: ") for error in result.errors)
-    assert result.evaluation_summary == "Verified comparison recorded; Gemini interpretation unavailable."
-    assert result.evaluation_decision is None
+    assert not any(error.startswith("Evaluation: ") for error in result.errors)
+    assert result.evaluation_summary == "Validation accuracy reached 0.99."
+    assert result.evaluation_decision == "continue"
     assert result.best_validation_score == 0.79
     assert result.best_model_ref == "synthetic-existing-experiment.keras"
     assert result.current_experiment == initial.current_experiment

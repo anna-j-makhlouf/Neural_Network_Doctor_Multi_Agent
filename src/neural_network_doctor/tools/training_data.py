@@ -106,6 +106,17 @@ def _reject_cross_split_duplicates(x_train: np.ndarray, x_val: np.ndarray) -> No
                 )
 
 
+def verify_disjoint_feature_rows(left: np.ndarray, right: np.ndarray) -> None:
+    """Reject identical examples across a development/held-out split."""
+    if (not isinstance(left, np.ndarray) or not isinstance(right, np.ndarray)
+            or left.ndim != 2 or right.ndim != 2 or left.shape[1] != right.shape[1]):
+        raise TrainingDataError("Split feature arrays are incompatible")
+    try:
+        _reject_cross_split_duplicates(left, right)
+    except TrainingDataError:
+        raise TrainingDataError("Identical feature rows occur in development and held-out test splits") from None
+
+
 def _data_digest(data: PreparedTrainingData) -> str:
     """Hash original row order without keeping an extra full dataset copy."""
     train_count = len(data.train_indices)

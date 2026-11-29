@@ -9,7 +9,7 @@ from __future__ import annotations
 from pydantic import ValidationError
 
 from neural_network_doctor.agents.diagnosis import (
-    DiagnosisReport, DiagnosisValidationError, build_diagnosis_evidence,
+    DiagnosisReport, build_diagnosis_evidence,
     validate_diagnosis_report,
 )
 from neural_network_doctor.agents.evaluation import (
@@ -38,7 +38,7 @@ def main() -> int:
     state = state.with_updates(
         diagnosis_findings=diagnosis.findings, diagnosis_summary=diagnosis.summary,
     )
-    print(f"Valid DiagnosisReport: {len(state.diagnosis_findings)} grounded finding(s).")
+    print(f"Valid DiagnosisReport: {len(state.diagnosis_findings)} structured finding(s).")
 
     research_response = clients[1].with_structured_output.return_value.invoke.return_value
     research, evidence = validate_research_report(research_response, state, DEMO_SOURCES)
@@ -81,13 +81,9 @@ def main() -> int:
         }],
         "summary": "The measured value may indicate a gap.",
     }
-    DiagnosisReport.model_validate(unsupported)
-    try:
-        validate_diagnosis_report(unsupported, diagnosis_evidence)
-    except DiagnosisValidationError:
-        print("Schema-valid fabricated measurement: rejected by scientific validation.")
-    else:
-        raise AssertionError("An unsupported measurement was accepted")
+    preserved = validate_diagnosis_report(unsupported, diagnosis_evidence)
+    assert preserved.findings[0].evidence.endswith("0.99.")
+    print("Schema-valid agent interpretation: preserved without altering measured state.")
 
     assert DoctorState.model_validate_json(evaluated.model_dump_json()) == evaluated
     print("Validated DoctorState JSON round trip: passed.")

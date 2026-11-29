@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from neural_network_doctor.agents.evaluation import (
     EvaluationAssessment, EvaluationEvidenceError, EvaluationReport,
-    EvaluationValidationError, assess_evaluation, evaluation_messages,
+    assess_evaluation, evaluation_messages,
     validate_evaluation_report,
 )
 from neural_network_doctor.graph.state import DoctorState
@@ -138,22 +138,12 @@ def _validation_failure(
 
 
 _CORRECTION_INSTRUCTIONS = {
-    "outcome_label": "Copy verified_interpretation into interpretation exactly.",
-    "numeric_claim": "Remove all numbers, percentages, scores, and experiment identifiers from free text.",
-    "source_or_code": "Remove references, links, and code fragments from free text.",
-    "winner_claim": "Do not name or choose a winner in free text; Python already chose it.",
-    "unsupported_claim": "Remove unverified execution, metric, certainty, and future-improvement claims.",
-    "unmeasured_tradeoff": "Remove any tradeoff that lacks a supplied measurement.",
-    "outcome_wording": "Describe only outcome labels present in the verified Python comparisons.",
-    "metric_scope": "Discuss only the selected validation metric and avoid other metric trends.",
     "schema": "Return all five EvaluationReport fields with their specified types and allowed labels.",
     "structured_output_parse": "Return one valid EvaluationReport object matching the requested schema.",
 }
 
 
-def _correction_rule(error: EvaluationValidationError | ValidationError | OutputParserException) -> str:
-    if isinstance(error, EvaluationValidationError):
-        return error.rule if error.rule in _CORRECTION_INSTRUCTIONS else "schema"
+def _correction_rule(error: ValidationError | OutputParserException) -> str:
     if isinstance(error, ValidationError):
         return "schema"
     return "structured_output_parse"
@@ -184,7 +174,7 @@ def make_evaluation_node(
         metric_name = state.optimization_objective.metric_name
         if getattr(state.baseline_metrics, metric_name) is None:
             return _blocked(state, f"Baseline has no measured {metric_name}.")
-        if not state.experiment_history:
+        if not state.experiment_history and not state.failed_experiments:
             return _blocked(state, "No completed experiment has a measured result.")
         try:
             assessment = assess_evaluation(state)
@@ -200,7 +190,7 @@ def make_evaluation_node(
                     response = structured.invoke(messages, max_output_tokens=768)
                     report = validate_evaluation_report(response, assessment)
                     break
-                except (EvaluationValidationError, ValidationError, OutputParserException) as error:
+                except (ValidationError, OutputParserException) as error:
                     if attempt or not retry_invalid_response:
                         raise
                     messages = [*messages, _correction_message(_correction_rule(error))]
@@ -214,6 +204,8 @@ def make_evaluation_node(
             return _explanation_failure(state, assessment, api_failure_message("Gemini rate limit or quota reached. Try again later.", "Evaluation", error, enabled=debug_api))
         except (TimeoutError, httpx.TimeoutException) as error:
             return _explanation_failure(state, assessment, api_failure_message("Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.", "Evaluation", error, enabled=debug_api))
+        except httpx.ConnectError as error:
+            return _explanation_failure(state, assessment, api_failure_message("Could not connect to Gemini. Check network access.", "Evaluation", error, enabled=debug_api))
         except (GoogleInvalidRequestError, GoogleModelNotFoundError) as error:
             return _explanation_failure(state, assessment, api_failure_message("Gemini request was rejected. Check GEMINI_MODEL and the prompt.", "Evaluation", error, enabled=debug_api))
         except GoogleAPIError as error:
@@ -222,12 +214,6 @@ def make_evaluation_node(
             return _explanation_failure(state, assessment, api_failure_message("Gemini request failed. Check the model configuration.", "Evaluation", error, enabled=debug_api))
         except (NotImplementedError, AttributeError):
             return _explanation_failure(state, assessment, "The selected Gemini client does not support structured evaluation output.")
-        except EvaluationValidationError as error:
-            return _validation_failure(
-                state, assessment, "Gemini returned unsupported evaluation claims.",
-                debug_validation=debug_validation, rule=error.rule,
-                reason=error.safe_reason,
-            )
         except ValidationError as error:
             return _validation_failure(
                 state, assessment, "Gemini returned an invalid evaluation schema.",

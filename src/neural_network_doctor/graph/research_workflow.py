@@ -204,6 +204,8 @@ def make_research_node(
             return _failure(state, api_failure_message("Gemini rate limit or quota reached. Try again later.", "Research", error, enabled=debug_api), trace)
         except (TimeoutError, httpx.TimeoutException) as error:
             return _failure(state, api_failure_message("Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.", "Research", error, enabled=debug_api), trace)
+        except httpx.ConnectError as error:
+            return _failure(state, api_failure_message("Could not connect to Gemini. Check network access.", "Research", error, enabled=debug_api), trace)
         except (GoogleInvalidRequestError, GoogleModelNotFoundError) as error:
             return _failure(state, api_failure_message("Gemini request was rejected. Check GEMINI_MODEL and the prompt.", "Research", error, enabled=debug_api), trace)
         except GoogleAPIError as error:

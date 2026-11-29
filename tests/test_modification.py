@@ -212,16 +212,18 @@ def test_malformed_or_oversized_response_is_rejected(response: object) -> None:
     "A 2025 paper proves this strategy.",
     "Follow https://invented.example/guide for this change.",
 ])
-def test_code_paths_unsupported_operations_and_claims_are_rejected(rationale: str) -> None:
+def test_untrusted_rationale_is_preserved_but_cannot_change_executable_action(rationale: str) -> None:
     item = {**_item(), "rationale": rationale}
-    with pytest.raises(ModificationValidationError):
-        validate_modification_report(_report([item]), _state())
+    report, proposals = validate_modification_report(_report([item]), _state())
+    assert report.proposals[0].rationale == rationale
+    assert proposals[0].kind == "dropout"
+    assert proposals[0].parameters == {"rate": 0.25}
 
 
-def test_numerical_or_citation_claim_in_summary_is_rejected() -> None:
+def test_numerical_or_citation_claim_in_summary_is_preserved() -> None:
     for summary in ("Validation accuracy reached 0.95.", "A 2025 paper proves the change."):
-        with pytest.raises(ModificationValidationError):
-            validate_modification_report({**_report(), "summary": summary}, _state())
+        report, _ = validate_modification_report({**_report(), "summary": summary}, _state())
+        assert report.summary == summary
 
 
 def test_untrusted_text_is_data_in_prompt_and_not_executed() -> None:
@@ -269,38 +271,37 @@ def test_prompt_preserves_all_fields_at_explicit_limits() -> None:
     assert payload["optimization_objective"]["description"] == "o" * 500
 
 
-def test_grounding_uses_existing_index_and_recommendation_action_only() -> None:
+def test_existing_evidence_index_is_operational_boundary_not_semantic_approval() -> None:
     state = _state(research_evidence=[ResearchEvidence(
         source="dropout | Keras note", recommendation=(
             "For Possible overfitting: Consider testing early stopping. "
             "Supporting excerpt: A passage mentions dropout. Rationale: General discussion."
         )
     )])
-    with pytest.raises(ModificationValidationError, match="does not support"):
-        validate_modification_report(_report(), state)
+    report, proposals = validate_modification_report(_report(), state)
+    assert report.proposals and proposals[0].kind == "dropout"
     with pytest.raises(ModificationValidationError, match="not supplied"):
         validate_modification_report(_report([_item(index=1)]), _state())
     with pytest.raises(ModificationValidationError, match="not supplied"):
         validate_modification_report(_report([_item(index=0)]), _state(research_evidence=[]))
-    stale = _state(research_evidence=[ResearchEvidence(
+    differently_worded = _state(research_evidence=[ResearchEvidence(
         source="keras_note", recommendation="For An unrelated issue: Consider dropout."
     )])
-    with pytest.raises(ModificationValidationError, match="current diagnosis"):
-        validate_modification_report(_report(), stale)
+    assert validate_modification_report(_report(), differently_worded)[1]
 
 
-def test_layer_width_requires_explicit_hidden_dense_index() -> None:
+def test_layer_width_agent_output_is_preserved_for_executor_validation() -> None:
     for architecture in (
         None, "Sequential model with two Dense layers.",
         "Dense-only Sequential model. Layer index 1: Dense output layer.",
         "Dense-only Sequential model. Layer index 2: hidden Dense.",
         "Functional model. Layer index 1: hidden Dense.",
     ):
-        with pytest.raises(ModificationValidationError, match="hidden Dense"):
-            validate_modification_report(
-                _report([_item("layer_width")]),
-                _state("layer_width", architecture_summary=architecture),
-            )
+        _, proposals = validate_modification_report(
+            _report([_item("layer_width")]),
+            _state("layer_width", architecture_summary=architecture),
+        )
+        assert proposals[0].kind == "layer_width"
 
 
 def test_early_stopping_underfitting_and_uncertain_diagnosis() -> None:

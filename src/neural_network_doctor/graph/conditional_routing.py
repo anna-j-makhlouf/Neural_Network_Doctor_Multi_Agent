@@ -16,6 +16,7 @@ from neural_network_doctor.agents.modification import (
     validate_modification_input, validate_modification_report,
 )
 from neural_network_doctor.graph.state import DoctorState, ExecutionTrace
+from neural_network_doctor.graph.experiments import blocking_errors
 from neural_network_doctor.graph.workflow import invoke_doctor_graph
 
 
@@ -56,7 +57,7 @@ def routing_choice(state: DoctorState) -> tuple[Route, str]:
         return "finish", "workflow is already finished"
     if state.current_experiment >= state.max_experiments:
         return "finish", "experiment attempt budget exhausted"
-    if state.errors:
+    if blocking_errors(state):
         return "finish", "blocking errors are recorded"
     resolved = {
         item.experiment_number for item in state.experiment_history
@@ -76,19 +77,25 @@ def routing_choice(state: DoctorState) -> tuple[Route, str]:
     if state.current_experiment == 0:
         if state.evaluation_decision is not None:
             return "finish", "an evaluation decision cannot authorize a first experiment"
-        if (
-            state.experiment_history or state.failed_experiments
-            or state.baseline_metrics is not None or state.baseline_protocol is not None
-            or state.experiment_protocol is not None
-        ):
+        if state.experiment_history or state.failed_experiments:
             return "finish", "first-experiment state contains incompatible prior results"
+        has_baseline = any(item is not None for item in (
+            state.baseline_metrics, state.baseline_protocol, state.experiment_protocol,
+        ))
+        if has_baseline:
+            if (state.baseline_metrics is None or state.baseline_protocol is None
+                    or state.experiment_protocol is None
+                    or state.baseline_protocol != state.experiment_protocol
+                    or state.baseline_protocol.optimization_objective != state.optimization_objective
+                    or getattr(state.baseline_metrics, state.optimization_objective.metric_name) is None):
+                return "finish", "first-experiment baseline is incomplete or incompatible"
         return "continue", f"validated first proposal is ready; {state.max_experiments} attempts remain"
     if state.evaluation_decision == "stop":
         return "finish", "evaluated decision recommends stopping"
     if state.evaluation_decision != "continue":
         return "finish", "validated evaluation decision is unavailable"
-    if not state.experiment_history:
-        return "finish", "no completed experiment has comparable measurements"
+    if not state.experiment_history and not state.failed_experiments:
+        return "finish", "no resolved experiment is available"
     try:
         assessment = assess_evaluation(state)
     except EvaluationEvidenceError:

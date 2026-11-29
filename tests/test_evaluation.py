@@ -19,7 +19,7 @@ from pydantic import SecretStr, ValidationError
 
 from neural_network_doctor.agents.evaluation import (
     MAX_RECORDED_ATTEMPTS, EvaluationEvidenceError, EvaluationReport,
-    EvaluationValidationError, assess_evaluation, evaluation_messages,
+    assess_evaluation, evaluation_messages,
     validate_evaluation_report,
 )
 from neural_network_doctor.graph.evaluation_workflow import invoke_evaluation_graph
@@ -292,14 +292,30 @@ def test_no_objective_no_baseline_and_no_completed_results_skip_gemini() -> None
     assert "baseline metrics" in invoke_evaluation_graph(
         no_baseline, client_factory=factory
     ).evaluation_summary
-    no_completed = _state(results=(), failed=(1, 2), current=2, limit=3)
+    no_completed = _state(results=(), failed=(), current=0, limit=3)
     result = invoke_evaluation_graph(no_completed, client_factory=factory)
     factory.assert_not_called()
     assert result.stage == "evaluation"
     assert result.evaluation_decision is None
-    assert len(result.evaluation_findings) == 2
-    assert all("failed" in finding for finding in result.evaluation_findings)
+    assert not result.evaluation_findings
     assert "No completed" in result.evaluation_summary
+
+
+def test_all_failed_experiments_can_be_evaluated_without_fabricated_metrics() -> None:
+    state = _state(results=(), failed=(1, 2), current=2, limit=3)
+    assessment = assess_evaluation(state)
+    assert assessment.interpretation == "no_completed_experiments"
+    assert not assessment.comparisons
+    assert assessment.best_measured.label == "baseline"
+    client = MagicMock()
+    client.with_structured_output.return_value.invoke.return_value = {
+        "interpretation": "no_completed_experiments", "findings": [],
+        "summary": "No candidate measurement was produced.",
+        "recommended_decision": "continue", "rationale": "Try another supported change.",
+    }
+    result = invoke_evaluation_graph(state, client_factory=lambda: client)
+    assert result.evaluation_decision == "continue"
+    assert all("Experiment " not in item for item in result.evaluation_findings)
 
 
 def test_started_but_unresolved_attempt_is_not_an_available_new_experiment() -> None:
@@ -393,8 +409,8 @@ def test_prompt_names_each_schema_field_and_its_examples_pass_validation() -> No
     ):
         assert field in prompt
     assert "Python has already verified every numerical comparison" in prompt
-    assert "Do not recalculate" in prompt
-    assert "experiment or attempt identifiers" in prompt
+    assert "Do not overwrite" in prompt
+    assert "later" in prompt.lower() and "experiments provide feedback" in prompt.lower()
     examples = [json.loads(line) for line in prompt.splitlines() if line.startswith("{")]
     assert len(examples) == 2
     assert validate_evaluation_report(examples[0], improvement).interpretation == "improvement_observed"
@@ -411,20 +427,13 @@ def test_valid_structured_report_and_serialization() -> None:
     assert validate_evaluation_report(realistic, assessment).summary == realistic["summary"]
 
 
-def test_outcome_language_must_match_verified_results() -> None:
+def test_agent_interpretation_is_preserved_without_overwriting_python_results() -> None:
     worse = assess_evaluation(_state(results=((1, 0.6, "worse.keras"),)))
-    with pytest.raises(EvaluationValidationError, match="absent"):
-        validate_evaluation_report(
-            {**_report("no_improvement"), "summary": "The experiment improved."}, worse
-        )
-    assert validate_evaluation_report(
-        {**_report("no_improvement"), "summary": "No improvement was observed."}, worse
-    ).interpretation == "no_improvement"
-    improved = assess_evaluation(_state())
-    with pytest.raises(EvaluationValidationError, match="absent"):
-        validate_evaluation_report(
-            {**_report(), "summary": "The experiment was worse."}, improved
-        )
+    report = validate_evaluation_report(
+        {**_report(), "summary": "The experiment improved."}, worse
+    )
+    assert report.summary == "The experiment improved."
+    assert worse.comparisons[0].outcome == "worse"
 
 
 @pytest.mark.parametrize("change", [
@@ -442,9 +451,10 @@ def test_outcome_language_must_match_verified_results() -> None:
     {"rationale": "The test accuracy is higher."},
     {"rationale": "The new architecture is more efficient."},
 ])
-def test_unsupported_interpretation_is_rejected(change: dict[str, object]) -> None:
-    with pytest.raises(EvaluationValidationError):
-        validate_evaluation_report({**_report(), **change}, assess_evaluation(_state()))
+def test_structurally_valid_interpretation_is_preserved(change: dict[str, object]) -> None:
+    report = validate_evaluation_report({**_report(), **change}, assess_evaluation(_state()))
+    for key, value in change.items():
+        assert getattr(report, key) == value
 
 
 @pytest.mark.parametrize("summary", [
@@ -470,28 +480,6 @@ def test_speculative_or_protocol_wording_does_not_invent_an_observed_outcome() -
         worse,
     )
     assert report.interpretation == "no_improvement"
-
-
-@pytest.mark.parametrize(("change", "rule"), [
-    ({"interpretation": "no_improvement"}, "outcome_label"),
-    ({"summary": "Validation accuracy is 0.99."}, "numeric_claim"),
-    ({"summary": "Validation accuracy around ninety."}, "numeric_claim"),
-    ({"summary": "Experiment two is clearly better."}, "numeric_claim"),
-    ({"summary": "Another candidate is the winner."}, "winner_claim"),
-    ({"summary": "The baseline is the best measured candidate."}, "winner_claim"),
-    ({"summary": "The proposed change was tested."}, "unsupported_claim"),
-    ({"summary": "The model did not change and was saved."}, "unsupported_claim"),
-    ({"summary": "This is proven to work."}, "unsupported_claim"),
-    ({"summary": "It was not proven, but it is guaranteed."}, "unsupported_claim"),
-    ({"summary": "The new model is more efficient."}, "unmeasured_tradeoff"),
-    ({"summary": "The result was worse."}, "outcome_wording"),
-    ({"summary": "Validation loss decreased."}, "metric_scope"),
-])
-def test_validation_error_reports_safe_rule(change: dict[str, object], rule: str) -> None:
-    with pytest.raises(EvaluationValidationError) as caught:
-        validate_evaluation_report({**_report(), **change}, assess_evaluation(_state()))
-    assert caught.value.rule == rule
-    assert caught.value.safe_reason
 
 
 @pytest.mark.parametrize("response", [
@@ -616,7 +604,6 @@ def test_missing_credentials_at_client_creation_are_sanitized() -> None:
 
 @pytest.mark.parametrize(("response", "category"), [
     (None, "invalid evaluation schema"),
-    ({**_report(), "findings": ["Validation accuracy is 0.99."]}, "unsupported evaluation claims"),
     ({**_report(), "recommended_decision": "invalid"}, "invalid evaluation schema"),
 ])
 def test_invalid_model_response_cannot_replace_verified_findings(
@@ -629,10 +616,10 @@ def test_invalid_model_response_cannot_replace_verified_findings(
     assert category in result.errors[-1]
 
 
-def test_opt_in_correction_accepts_second_valid_response_without_raw_output() -> None:
+def test_opt_in_correction_accepts_second_structurally_valid_response() -> None:
     client = _client()
     runnable = client.with_structured_output.return_value
-    invalid = {**_report(), "summary": "Validation accuracy is 0.99. secret-provider-text"}
+    invalid = {**_report(), "summary": " "}
     runnable.invoke.side_effect = [invalid, _report()]
     result = invoke_evaluation_graph(
         _state(), client_factory=lambda: client, retry_invalid_response=True,
@@ -642,22 +629,16 @@ def test_opt_in_correction_accepts_second_valid_response_without_raw_output() ->
     second_messages = runnable.invoke.call_args_list[1].args[0]
     assert len(first_messages) == 2 and len(second_messages) == 3
     assert second_messages[:2] == first_messages
-    assert "numeric_claim" in second_messages[2].content
-    assert "Remove all numbers" in second_messages[2].content
-    assert "0.99" not in second_messages[2].content
-    assert "secret-provider-text" not in second_messages[2].content
+    assert "schema" in second_messages[2].content
+    assert "Return all five" in second_messages[2].content
     assert result.errors == []
     assert result.evaluation_summary == _report()["summary"]
     assert result.best_model_ref == "trial-1.keras"
     assert result.best_validation_score == 0.79
 
 
-@pytest.mark.parametrize("first", [
-    {**_report(), "interpretation": "no_improvement"},
-    {**_report(), "summary": " "},
-    None,
-])
-def test_correction_handles_claim_and_schema_failures_with_fixed_instruction(first: object) -> None:
+@pytest.mark.parametrize("first", [{**_report(), "summary": " "}, None])
+def test_correction_handles_schema_failures_with_fixed_instruction(first: object) -> None:
     client = _client()
     runnable = client.with_structured_output.return_value
     runnable.invoke.side_effect = [first, _report()]
@@ -666,17 +647,17 @@ def test_correction_handles_claim_and_schema_failures_with_fixed_instruction(fir
     )
     assert runnable.invoke.call_count == 2
     instruction = runnable.invoke.call_args_list[1].args[0][2].content
-    assert ("outcome_label" if isinstance(first, dict) and first.get("interpretation") == "no_improvement" else "schema") in instruction
+    assert "schema" in instruction
     assert "Return a fresh response" in instruction
     assert result.errors == []
 
 
-def test_correction_is_bounded_and_rejected_second_response_keeps_python_facts() -> None:
+def test_correction_is_bounded_and_rejected_second_schema_keeps_python_facts() -> None:
     client = _client()
     runnable = client.with_structured_output.return_value
     runnable.invoke.side_effect = [
-        {**_report(), "summary": "Validation accuracy is 0.99. secret"},
-        {**_report(), "summary": "The model was trained. secret"},
+        {**_report(), "summary": " "},
+        {**_report(), "rationale": " "},
         _report(),
     ]
     state = _state(evaluation_findings=["Stale claim"])
@@ -685,8 +666,7 @@ def test_correction_is_bounded_and_rejected_second_response_keeps_python_facts()
         debug_validation=True,
     )
     assert runnable.invoke.call_count == 2
-    assert "Debug [unsupported_claim]" in result.errors[-1]
-    assert "secret" not in result.model_dump_json()
+    assert "Debug [schema]" in result.errors[-1]
     assert result.evaluation_findings == list(assess_evaluation(state).findings)
     assert result.best_model_ref == "trial-1.keras"
 
@@ -709,7 +689,7 @@ def test_provider_error_during_correction_stops_without_another_attempt() -> Non
     client = _client()
     runnable = client.with_structured_output.return_value
     runnable.invoke.side_effect = [
-        {**_report(), "summary": "Validation accuracy is 0.99."},
+        {**_report(), "summary": " "},
         GoogleAPIError(code=503, response_json={"status": "UNAVAILABLE", "message": "private"}, response=None),
         _report(),
     ]
@@ -739,11 +719,12 @@ def test_provider_failures_never_trigger_correction_inference(failure: Exception
     assert result.evaluation_findings == list(assess_evaluation(_state()).findings)
 
 
-def test_default_keeps_single_inference_after_invalid_response() -> None:
+def test_default_accepts_structurally_valid_agent_interpretation_once() -> None:
     client = _client({**_report(), "summary": "Validation accuracy is 0.99."})
     result = invoke_evaluation_graph(_state(), client_factory=lambda: client)
     assert client.with_structured_output.return_value.invoke.call_count == 1
-    assert "unsupported evaluation claims" in result.errors[-1]
+    assert result.errors == []
+    assert result.evaluation_summary == "Validation accuracy is 0.99."
 
 
 def test_opt_in_correction_does_not_add_a_call_for_valid_or_missing_evidence() -> None:
@@ -763,28 +744,17 @@ def test_opt_in_correction_does_not_add_a_call_for_valid_or_missing_evidence() -
     assert skipped.evaluation_decision is None
 
 
-@pytest.mark.parametrize(("change", "rule"), [
-    ({"interpretation": "no_improvement"}, "outcome_label"),
-    ({"summary": "Validation accuracy is 0.99."}, "numeric_claim"),
-    ({"summary": "A different candidate is best."}, "winner_claim"),
-    ({"summary": "The model was trained."}, "unsupported_claim"),
-    ({"summary": "The result was worse."}, "outcome_wording"),
-    ({"summary": "Validation loss decreased."}, "metric_scope"),
-])
-def test_opt_in_debug_names_claim_rule_without_response_text(
-    change: dict[str, object], rule: str,
-) -> None:
-    response = {**_report(), **change, "rationale": "private-key-material"}
-    production = invoke_evaluation_graph(
-        _state(), client_factory=lambda: _client(response)
+def test_debug_mode_does_not_reintroduce_semantic_approval() -> None:
+    response = {
+        **_report(), "interpretation": "no_improvement",
+        "summary": "A different candidate is best at 0.99.",
+    }
+    result = invoke_evaluation_graph(
+        _state(), client_factory=lambda: _client(response), debug_validation=True,
     )
-    debug = invoke_evaluation_graph(
-        _state(), client_factory=lambda: _client(response), debug_validation=True
-    )
-    assert "Debug [" not in production.errors[-1]
-    assert f"Debug [{rule}]" in debug.errors[-1]
-    assert "private-key-material" not in debug.errors[-1]
-    assert debug.evaluation_findings == list(assess_evaluation(_state()).findings)
+    assert result.errors == []
+    assert result.evaluation_summary == response["summary"]
+    assert result.best_model_ref == "trial-1.keras"
 
 
 def test_schema_debug_reports_field_and_type_without_rejected_values() -> None:

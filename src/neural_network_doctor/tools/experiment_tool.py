@@ -8,6 +8,7 @@ The context is single use even if training fails.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from threading import Lock
 
@@ -16,6 +17,7 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from neural_network_doctor.graph.state import DoctorState, ModificationProposal
+from neural_network_doctor.graph.experiments import blocking_errors
 from neural_network_doctor.tools.model_training import (
     ContinuedTrainingOutcome, ModelTrainingError, TrainingConfig,
     TrainingExperimentOutcome, run_continued_experiment, run_controlled_experiment,
@@ -41,6 +43,7 @@ class ExperimentToolContext:
         self, *, state: DoctorState, source_model: tf.keras.Model,
         data: PreparedTrainingData, config: TrainingConfig, output_dir: Path,
         allowed_indices: tuple[int, ...] | None = None,
+        on_event: Callable[[str], None] | None = None,
     ) -> None:
         if (
             type(state) is not DoctorState or not isinstance(source_model, tf.keras.Model)
@@ -56,6 +59,7 @@ class ExperimentToolContext:
         self.data = data
         self.config = config
         self.output_dir = output_dir
+        self.on_event = on_event
         if allowed_indices is not None and (
             type(allowed_indices) is not tuple or not allowed_indices
             or len(set(allowed_indices)) != len(allowed_indices)
@@ -82,7 +86,7 @@ class ExperimentToolContext:
     def _run(self, proposal: ModificationProposal) -> TrainingExperimentOutcome | ContinuedTrainingOutcome:
         return run_controlled_experiment(
             self.source_model, proposal, state=self.state, data=self.data,
-            config=self.config, output_dir=self.output_dir,
+            config=self.config, output_dir=self.output_dir, on_event=self.on_event,
         )
 
     @property
@@ -200,8 +204,9 @@ class ContinuedExperimentToolContext(ExperimentToolContext):
         if (
             state.current_experiment < 1 or state.current_experiment >= state.max_experiments
             or state.baseline_metrics is None or state.baseline_protocol is None
-            or state.experiment_protocol is None or not state.experiment_history
-            or state.errors or state.evaluation_decision != "continue"
+            or state.experiment_protocol is None
+            or not (state.experiment_history or state.failed_experiments)
+            or blocking_errors(state) or state.evaluation_decision != "continue"
         ):
             raise ValueError("Continuation requires a resolved, evaluated experiment and remaining budget.")
         resolved = {item.experiment_number for item in state.experiment_history} | {
@@ -212,6 +217,8 @@ class ContinuedExperimentToolContext(ExperimentToolContext):
         seen = {
             (item.proposal.kind, tuple(sorted(item.proposal.parameters.items())))
             for item in state.attempted_modifications
+            if not state.build_on_best or item.parent_model_ref is None
+            or item.parent_model_ref == state.best_model_ref
         }
         for index in self._allowed_indices:
             if index >= len(state.proposed_modifications):
@@ -224,13 +231,35 @@ class ContinuedExperimentToolContext(ExperimentToolContext):
     def _run(self, proposal: ModificationProposal) -> ContinuedTrainingOutcome:
         return run_continued_experiment(
             self.source_model, proposal, state=self.state, data=self.data,
-            config=self.config, output_dir=self.output_dir,
+            config=self.config, output_dir=self.output_dir, on_event=self.on_event,
+        )
+
+
+class BaselineReadyExperimentToolContext(ContinuedExperimentToolContext):
+    """One first candidate against a baseline already trained by this workflow."""
+
+    def assert_ready(self) -> None:
+        state = self.state
+        if (
+            state.current_experiment != 0 or state.experiment_history or state.failed_experiments
+            or state.baseline_metrics is None or state.baseline_protocol is None
+            or state.experiment_protocol is None or state.model_ref is None
+            or state.evaluation_decision is not None or blocking_errors(state)
+            or state.current_experiment >= state.max_experiments
+        ):
+            raise ValueError("A fresh, measured baseline and an unstarted candidate are required.")
+
+    def _run(self, proposal: ModificationProposal) -> ContinuedTrainingOutcome:
+        return run_continued_experiment(
+            self.source_model, proposal, state=self.state, data=self.data,
+            config=self.config, output_dir=self.output_dir, on_event=self.on_event,
+            allow_first_attempt=True,
         )
 
 
 def make_experiment_tool(context: ExperimentToolContext) -> BaseTool:
     """Create the genuine LangChain tool for this one trusted context."""
-    if type(context) not in (ExperimentToolContext, ContinuedExperimentToolContext):
+    if type(context) not in (ExperimentToolContext, ContinuedExperimentToolContext, BaselineReadyExperimentToolContext):
         raise ValueError("A trusted experiment-tool context is required.")
 
     @tool(EXPERIMENT_TOOL, args_schema=ExperimentToolArguments)

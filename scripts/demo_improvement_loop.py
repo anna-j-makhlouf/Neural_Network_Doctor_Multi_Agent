@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -31,8 +32,8 @@ SEED = 42
 OUTPUT_DIR = Path("artifacts/task16_demo")
 
 
-def _source_model(*, weak_baseline: bool) -> tf.keras.Sequential:
-    tf.keras.utils.set_random_seed(SEED)
+def _source_model(*, weak_baseline: bool, seed: int = SEED) -> tf.keras.Sequential:
+    tf.keras.utils.set_random_seed(seed)
     model = tf.keras.Sequential([
         tf.keras.Input(shape=(64,), dtype="float32"),
         tf.keras.layers.Dense(32, activation="relu"),
@@ -48,6 +49,7 @@ def _source_model(*, weak_baseline: bool) -> tf.keras.Sequential:
 
 def _validated_local_plan(
     model: tf.keras.Sequential, objective: OptimizationObjective, dataset_ref: str,
+    *, learning_rate: float = 0.003, dropout: float = 0.2,
 ) -> DoctorState:
     issue = "Possible optimization issue"
     state = DoctorState(
@@ -73,12 +75,12 @@ def _validated_local_plan(
     report, proposals = validate_modification_report({
         "proposals": [
             {
-                "kind": "learning_rate", "parameters": {"value": 0.003},
+                "kind": "learning_rate", "parameters": {"value": learning_rate},
                 "rationale": "Test one supported optimizer setting under a controlled protocol.",
                 "research_evidence_index": 0,
             },
             {
-                "kind": "dropout", "parameters": {"rate": 0.2},
+                "kind": "dropout", "parameters": {"rate": dropout},
                 "rationale": "Test one supported regularization setting under a controlled protocol.",
                 "research_evidence_index": 1,
             },
@@ -129,20 +131,28 @@ def main(argv: list[str] | None = None) -> int:
         "--weak-baseline", action="store_true",
         help="Intentionally start at a very low learning rate for an optional improvement example.",
     )
+    parser.add_argument("--seed", type=int, default=SEED, help="Reproducible split and initialization seed.")
+    parser.add_argument("--random-search", action="store_true", help="Sample two supported parameter values for an offline comparison.")
     args = parser.parse_args(argv)
+    if not 0 <= args.seed <= 2**31 - 1:
+        parser.error("seed must be between 0 and 2147483647")
     digits = load_digits()
     data = prepare_training_data(
         digits.data.astype("float32") / 16.0, digits.target.astype("int64"),
-        seed=SEED, validation_fraction=0.2, dataset_ref="sklearn-digits-v1",
+        seed=args.seed, validation_fraction=0.2, dataset_ref="sklearn-digits-v1",
     )
     objective = OptimizationObjective(metric_name="validation_accuracy", direction="maximize")
-    original = _source_model(weak_baseline=args.weak_baseline)
+    original = _source_model(weak_baseline=args.weak_baseline, seed=args.seed)
     original_config = original.get_config()
     original_weights = [weight.copy() for weight in original.get_weights()]
     original_optimizer = original.optimizer
-    state = _validated_local_plan(original, objective, data.dataset_ref)
+    generator = random.Random(args.seed)
+    learning_rate = float(10 ** generator.uniform(-5, -2)) if args.random_search else 0.003
+    dropout = float(generator.uniform(0.1, 0.5)) if args.random_search else 0.2
+    state = _validated_local_plan(original, objective, data.dataset_ref,
+                                  learning_rate=learning_rate, dropout=dropout)
     config = TrainingConfig(
-        epochs=5 if args.weak_baseline else 2, batch_size=32, seed=SEED,
+        epochs=5 if args.weak_baseline else 2, batch_size=32, seed=args.seed,
         dataset_ref=data.dataset_ref, validation_split_ref=data.validation_split_ref,
         objective=objective, initialization="from_scratch", shuffle=False,
         deterministic=False,
@@ -198,10 +208,12 @@ def main(argv: list[str] | None = None) -> int:
         raise AssertionError("Matched LangChain experiment tool messages were not retained")
 
     print("TASK 16 — AUTOMATIC IMPROVEMENT LOOP")
+    if args.random_search:
+        print(f"Offline random-parameter comparison: learning rate={learning_rate:.8g}; dropout={dropout:.8g}.")
     print("LLM choices and research/diagnosis are scripted local fixtures; model training is real.")
     if args.weak_baseline:
         print("Weak-baseline mode: initial Adam learning rate intentionally set to 0.00001.")
-    print(f"Dataset: sklearn digits; {len(data.x_train)} train / {len(data.x_val)} validation; seed={SEED}")
+    print(f"Dataset: sklearn digits; {len(data.x_train)} train / {len(data.x_val)} validation; seed={args.seed}")
     print(f"Objective: {objective.direction} {objective.metric_name}; maximum attempts={state.max_experiments}")
     print(f"Baseline: validation accuracy={baseline.metrics.validation_accuracy}; saved={baseline.model_ref}")
     baseline_score = baseline.metrics.validation_accuracy

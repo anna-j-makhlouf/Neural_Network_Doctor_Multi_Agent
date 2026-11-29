@@ -87,6 +87,8 @@ def make_modification_node(
             return _failure(state, api_failure_message("Gemini rate limit or quota reached. Try again later.", "Modification", error, enabled=debug_api))
         except (TimeoutError, httpx.TimeoutException) as error:
             return _failure(state, api_failure_message("Gemini request timed out. Check GEMINI_TIMEOUT_SECONDS.", "Modification", error, enabled=debug_api))
+        except httpx.ConnectError as error:
+            return _failure(state, api_failure_message("Could not connect to Gemini. Check network access.", "Modification", error, enabled=debug_api))
         except (GoogleInvalidRequestError, GoogleModelNotFoundError) as error:
             return _failure(state, api_failure_message("Gemini request was rejected. Check GEMINI_MODEL and the prompt.", "Modification", error, enabled=debug_api))
         except GoogleAPIError as error:

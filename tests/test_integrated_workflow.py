@@ -255,7 +255,6 @@ def test_missing_sources_skip_research_and_modification_without_fabrication() ->
 @pytest.mark.parametrize("bad_research", [
     {"recommendations": [{**_research()["recommendations"][0], "source_id": "invented"}], "summary": "Unverified."},
     {"recommendations": [{**_research()["recommendations"][0], "supporting_quote": "not in excerpt"}], "summary": "Unverified."},
-    {"recommendations": [{**_research()["recommendations"][0], "recommendation": "Apply dropout now if validation loss rises."}], "summary": "Unverified."},
 ])
 def test_invalid_research_never_reaches_modification(bad_research: dict[str, object]) -> None:
     mocks = _factories(research=bad_research)
@@ -264,6 +263,21 @@ def test_invalid_research_never_reaches_modification(bad_research: dict[str, obj
     assert result.research_evidence == [] and result.proposed_modifications == []
     assert result.errors == ["Research: Gemini returned invalid or unsupported research evidence."]
     mocks["modification"][0].assert_not_called()
+
+
+def test_research_recommendation_wording_is_preserved_for_modification() -> None:
+    response = {
+        "recommendations": [{
+            **_research()["recommendations"][0],
+            "recommendation": "Apply dropout now if validation loss rises.",
+        }],
+        "summary": "A source-grounded option was found.",
+    }
+    mocks = _factories(research=response)
+    result = _invoke(_state(history=False), mocks)
+    assert _statuses(result) == ["executed", "executed", "executed", "skipped"]
+    assert response["recommendations"][0]["recommendation"] in result.research_evidence[0].recommendation
+    assert not result.errors
 
 
 def test_valid_empty_research_and_modification_outputs_are_not_failure() -> None:
@@ -353,11 +367,19 @@ def test_api_diagnostic_is_absent_by_default_for_same_server_error() -> None:
     assert "API diagnostic" not in result.model_dump_json()
 
 
+@pytest.mark.parametrize("stage", ["diagnosis", "research", "modification", "evaluation"])
+def test_connection_failure_is_actionable_and_does_not_expose_details(stage: str) -> None:
+    result = _invoke(_state(), _factories(errors={stage: httpx.ConnectError("private details")}))
+    assert any(error == f"{stage.capitalize()}: Could not connect to Gemini. Check network access."
+               for error in result.errors)
+    assert "private details" not in result.model_dump_json()
+
+
 def test_integrated_graph_forwards_optional_evaluation_correction_only() -> None:
     mocks = _factories()
     evaluation = mocks["evaluation"][1]
     evaluation.invoke.side_effect = [
-        {**_evaluation(), "summary": "Validation accuracy is 0.99."},
+        {**_evaluation(), "summary": " "},
         _evaluation(),
     ]
     result = invoke_integrated_graph(
@@ -375,20 +397,21 @@ def test_integrated_graph_forwards_optional_evaluation_correction_only() -> None
         assert mocks[stage][1].invoke.call_count == 1
 
 
-def test_invalid_diagnosis_and_evaluation_responses_keep_verified_state() -> None:
+def test_agent_interpretations_are_preserved_without_changing_verified_state() -> None:
     mocks = _factories(diagnosis={"findings": [{
         "issue": "Possible overfitting", "evidence": "Validation accuracy is 0.99.",
         "certainty": "suspected",
     }], "summary": "Unsupported."})
     result = _invoke(_state(history=False), mocks)
-    assert _statuses(result) == ["failed", "skipped", "skipped", "skipped"]
-    assert result.diagnosis_findings == [] and result.research_evidence == []
-    mocks["research"][0].assert_not_called()
+    assert _statuses(result) == ["executed", "executed", "executed", "skipped"]
+    assert result.diagnosis_findings[0].evidence == "Validation accuracy is 0.99."
+    assert result.research_evidence
 
     mocks = _factories(evaluation={**_evaluation(), "interpretation": "no_improvement"})
     result = _invoke(_state(), mocks)
-    assert _statuses(result) == ["executed", "executed", "executed", "failed"]
+    assert _statuses(result) == ["executed", "executed", "executed", "executed"]
     assert result.best_model_ref == "preexisting-trial.keras"
+    assert result.evaluation_summary == _evaluation()["summary"]
     assert any("+0.07" in finding for finding in result.evaluation_findings)
     assert all("secret" not in entry.note for entry in result.execution_trace)
 

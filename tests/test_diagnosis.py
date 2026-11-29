@@ -15,7 +15,7 @@ from pydantic import SecretStr, ValidationError
 import pytest
 
 from neural_network_doctor.agents.diagnosis import (
-    MAX_HISTORY_VALUES, DiagnosisReport, DiagnosisValidationError, build_diagnosis_evidence,
+    MAX_HISTORY_VALUES, DiagnosisReport, build_diagnosis_evidence,
     has_diagnostic_measurements, validate_diagnosis_report,
 )
 from neural_network_doctor.graph.diagnosis_workflow import (
@@ -193,196 +193,30 @@ def test_invalid_finding_structure_is_rejected(finding: dict[str, object]) -> No
 
 @pytest.mark.parametrize("claim", [
     "Validation accuracy is 0.98.",
-    "Validation accuracy is 98%.",
-    "The model has convolutional layers.",
+    "The model definitely has convolutional layers.",
+    "Class imbalance caused the gap.",
+    "The score is NaN.",
 ])
-def test_unsupported_numeric_or_architecture_claim_is_rejected(claim: str) -> None:
-    with pytest.raises(DiagnosisValidationError):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Possible problem", "evidence": claim, "certainty": "suspected"}],
-            "summary": "Review the observations.",
-        }, build_diagnosis_evidence(_paired_state()))
-
-
-def test_confirmed_root_cause_is_rejected_but_observed_fact_is_allowed() -> None:
-    evidence = build_diagnosis_evidence(_paired_state())
-    with pytest.raises(DiagnosisValidationError, match="causal"):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Overfitting caused by too many neurons", "evidence": "Training accuracy is 0.97.", "certainty": "confirmed"}],
-            "summary": "Cause established.",
-        }, evidence)
+def test_semantic_diagnosis_claims_are_preserved_as_agent_output(claim: str) -> None:
     report = validate_diagnosis_report({
-        "findings": [{"issue": "Validation accuracy is below training accuracy", "evidence": "0.71 is below 0.97.", "certainty": "confirmed"}],
-        "summary": "Measured accuracy gap.",
-    }, evidence)
-    assert report.findings[0].certainty == "confirmed"
+        "findings": [{"issue": "Agent hypothesis", "evidence": claim, "certainty": "confirmed"}],
+        "summary": "Preserve this interpretation for downstream experimentation.",
+    }, build_diagnosis_evidence(_paired_state()))
+    assert report.findings[0].evidence == claim
 
 
-def test_confirmed_supplied_architecture_fact_is_allowed() -> None:
+def test_diagnosis_evidence_stays_source_labelled_even_though_prose_is_not_judged() -> None:
     evidence = build_diagnosis_evidence(DoctorState(
-        architecture_summary="The model includes dropout.",
-        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
-    ))
-    report = validate_diagnosis_report({
-        "findings": [{
-            "issue": "Dropout is present",
-            "evidence": "The supplied architecture summary includes dropout.",
-            "certainty": "confirmed",
-        }],
-        "summary": "The architecture statement is directly supplied.",
-    }, evidence)
-    assert report.findings[0].certainty == "confirmed"
-
-
-def test_metric_label_mismatch_is_rejected_even_if_number_exists_elsewhere() -> None:
-    with pytest.raises(DiagnosisValidationError, match="training_accuracy"):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Possible gap", "evidence": "Training accuracy is 0.71.", "certainty": "suspected"}],
-            "summary": "Review the metrics.",
-        }, build_diagnosis_evidence(_paired_state()))
-
-
-def test_metric_claims_require_correct_source_when_baseline_and_latest_differ() -> None:
-    state = DoctorState(
         baseline_metrics=StandardMetrics(validation_accuracy=0.6),
         evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
-    )
-    evidence = build_diagnosis_evidence(state)
-    for claim in ("Latest validation accuracy is 0.6.", "Validation accuracy is 0.6."):
-        with pytest.raises(DiagnosisValidationError):
-            validate_diagnosis_report({
-                "findings": [{"issue": "Observed accuracy", "evidence": claim}],
-                "summary": "Review source-specific results.",
-            }, evidence)
-    report = validate_diagnosis_report({
-        "findings": [{
-            "issue": "Validation accuracy changed between supplied evaluations",
-            "evidence": "Baseline validation accuracy is 0.6; latest validation accuracy is 0.7.",
-        }],
-        "summary": "The two evaluations may reflect different checkpoints.",
-    }, evidence)
-    assert len(report.findings) == 1
-
-
-def test_gap_claim_cannot_borrow_number_from_another_evaluation() -> None:
-    state = DoctorState(
-        baseline_metrics=StandardMetrics(
-            training_accuracy=0.9, validation_accuracy=0.8,
-        ),
-        evaluation_metrics=StandardMetrics(
-            training_accuracy=0.9, validation_accuracy=0.6,
-        ),
-    )
-    evidence = build_diagnosis_evidence(state)
-    with pytest.raises(DiagnosisValidationError, match="accuracy gap"):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Possible gap", "evidence": "Latest accuracy gap is 0.1."}],
-            "summary": "Review the gap.",
-        }, evidence)
-
-
-def test_architecture_count_cannot_borrow_epoch_count() -> None:
-    state = _paired_state().with_updates(
-        training_history=MetricHistory(validation_accuracy=[0.5, 0.6, 0.7])
-    )
-    evidence = build_diagnosis_evidence(state)
-    with pytest.raises(DiagnosisValidationError, match="architecture count"):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Possible model complexity", "evidence": "The model has 3 dense layers."}],
-            "summary": "Review architecture.",
-        }, evidence)
-    report = validate_diagnosis_report({
-        "findings": [{"issue": "Observed architecture", "evidence": "The model has 2 dense layers."}],
-        "summary": "Architecture was supplied.",
-    }, evidence)
-    assert len(report.findings) == 1
-
-
-def test_architecture_count_requires_matching_component_type() -> None:
-    evidence = build_diagnosis_evidence(DoctorState(
-        architecture_summary="Convolutional layer with 3 filters.",
-        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
     ))
-    with pytest.raises(DiagnosisValidationError, match="architecture count"):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Architecture observation", "evidence": "The model has 3 layers."}],
-            "summary": "Review architecture.",
-        }, evidence)
-
-
-def test_confirmed_causal_claim_in_evidence_and_nonfinite_output_are_rejected() -> None:
-    evidence = build_diagnosis_evidence(_paired_state())
-    with pytest.raises(DiagnosisValidationError, match="causal"):
-        validate_diagnosis_report({
-            "findings": [{
-                "issue": "Validation gap",
-                "evidence": "Class imbalance caused the gap.",
-                "certainty": "confirmed",
-            }],
-            "summary": "A possible issue was found.",
-        }, evidence)
-    for claim in ("Validation loss is NaN.", "Validation loss is 1e309."):
-        with pytest.raises(DiagnosisValidationError):
-            validate_diagnosis_report({
-                "findings": [{"issue": "Invalid loss", "evidence": claim}],
-                "summary": "Review loss.",
-            }, evidence)
-
-
-def test_claim_rounding_tolerance_respects_displayed_precision() -> None:
-    evidence = build_diagnosis_evidence(
-        DoctorState(evaluation_metrics=StandardMetrics(validation_loss=0.0))
-    )
-    with pytest.raises(DiagnosisValidationError):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Reported loss", "evidence": "Validation loss is 0.0004."}],
-            "summary": "Review validation loss.",
-        }, evidence)
-
-
-def test_accuracy_gap_in_percentage_points_and_spelled_percent_is_valid() -> None:
-    evidence = build_diagnosis_evidence(_paired_state())
+    assert evidence["baseline_evaluation"]["metrics"]["validation_accuracy"] == 0.6
+    assert evidence["latest_evaluation"]["metrics"]["validation_accuracy"] == 0.7
     report = validate_diagnosis_report({
-        "findings": [{
-            "issue": "Possible generalization gap",
-            "evidence": (
-                "Training accuracy is 97 percent and validation accuracy is "
-                "71 percent, a gap of 26 percentage points."
-            ),
-            "certainty": "suspected",
-        }],
-        "summary": "The measured accuracy gap is 26 percentage points.",
+        "findings": [{"issue": "Agent interpretation", "evidence": "The latest value may be 0.6."}],
+        "summary": "The agent may be wrong; experiments and recorded facts remain authoritative.",
     }, evidence)
-    assert len(report.findings) == 1
-    with pytest.raises(DiagnosisValidationError, match="numerical claim"):
-        validate_diagnosis_report({
-            "findings": [{
-                "issue": "Possible gap", "evidence": "The gap is 27 percentage points."
-            }],
-            "summary": "Review the values.",
-        }, evidence)
-
-
-def test_unknown_architecture_reference_is_not_a_fabricated_component() -> None:
-    evidence = build_diagnosis_evidence(_paired_state())
-    for wording in (
-        "Dropout is not specified in the supplied architecture summary.",
-        "No dropout details were provided.",
-    ):
-        report = validate_diagnosis_report({
-            "findings": [{
-                "issue": "Architecture evidence is incomplete",
-                "evidence": wording,
-                "certainty": "confirmed",
-            }],
-            "summary": "It is unknown whether dropout is used.",
-        }, evidence)
-        assert len(report.findings) == 1
-    with pytest.raises(DiagnosisValidationError, match="architecture detail"):
-        validate_diagnosis_report({
-            "findings": [{"issue": "Model lacks dropout", "evidence": "No dropout layer exists."}],
-            "summary": "Architecture is incomplete.",
-        }, evidence)
+    assert report.findings
 
 
 def test_graph_invokes_native_structured_model_and_replaces_duplicate_findings() -> None:
@@ -537,47 +371,16 @@ def test_malformed_structured_response_is_failure(response: object) -> None:
     assert "Debug [" not in result.errors[-1]
 
 
-@pytest.mark.parametrize(("response", "rule"), [
-    ({"findings": [{"issue": "Possible gap", "evidence": "Validation accuracy is 0.98."}], "summary": "Check metrics."}, "metric_value"),
-    ({"findings": [{"issue": "Model uses convolutional layers", "evidence": "Architecture was inspected."}], "summary": "Check architecture."}, "architecture_term"),
-    ({"findings": [{"issue": "Overfitting", "evidence": "Training accuracy is 0.97.", "certainty": "confirmed"}], "summary": "Check cause."}, "certainty"),
-    ({"findings": [{"issue": "Unsupported number", "evidence": "The score is 0.99."}], "summary": "Check metric."}, "unsupported_number"),
-])
-def test_optional_claim_debug_names_rule_without_echoing_response(
-    response: dict[str, object], rule: str
-) -> None:
+def test_debug_mode_does_not_reintroduce_semantic_rejection() -> None:
     response = {
-        **response,
-        "summary": "private-key-material; " + str(response["summary"]),
-    }
-    production = invoke_diagnosis_graph(
-        _paired_state(), client_factory=lambda: _client(response)
-    )
-    debug = invoke_diagnosis_graph(
-        _paired_state(), client_factory=lambda: _client(response),
-        debug_validation=True,
-    )
-    assert "unsupported diagnosis claim" in production.errors[-1]
-    assert "Debug [" not in production.errors[-1]
-    assert f"Debug [{rule}]" in debug.errors[-1]
-    assert "private-key-material" not in debug.errors[-1]
-    assert debug.diagnosis_findings == []
-
-
-def test_debug_identifies_source_attribution_without_exposing_response() -> None:
-    state = DoctorState(
-        baseline_metrics=StandardMetrics(validation_accuracy=0.6),
-        evaluation_metrics=StandardMetrics(validation_accuracy=0.7),
-    )
-    response = {
-        "findings": [{"issue": "Observed accuracy", "evidence": "Validation accuracy is 0.6."}],
-        "summary": "private-key-material",
+        "findings": [{"issue": "Unconventional claim", "evidence": "The model certainly needs a CNN."}],
+        "summary": "An agent hypothesis, not a verified measurement.",
     }
     result = invoke_diagnosis_graph(
-        state, client_factory=lambda: _client(response), debug_validation=True,
+        _paired_state(), client_factory=lambda: _client(response), debug_validation=True,
     )
-    assert "Debug [source_attribution]" in result.errors[-1]
-    assert "private-key-material" not in result.errors[-1]
+    assert result.errors == []
+    assert result.diagnosis_findings[0].issue == "Unconventional claim"
 
 
 def test_schema_debug_reports_field_and_type_without_input_value() -> None:
