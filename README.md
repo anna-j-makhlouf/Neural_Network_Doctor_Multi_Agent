@@ -28,11 +28,17 @@ initialization, data, experimentation and adaptive reasoning. Only learning
 rate, dropout, L2, hidden-layer width and early stopping are executable changes;
 other techniques are advisory.
 
-Choose Investigation to configure a digits preset or supported `.keras` template
+Choose New investigation to configure a digits preset or supported `.keras` template
 and `.npz` dataset. Starting a run uses Gemini and may incur charges. Saved
 investigations can be reopened without training or API calls. Their recorded
 results include model downloads when the artifact is still available; the
 Knowledge base page provides local browsing and links to source references.
+The sidebar includes a dashboard, new-investigation controls, investigation
+results, saved investigations and the knowledge-base explorer. Results include
+agent cards, recorded layer diagrams, experiment lineage and training charts.
+Lineage arrows use saved parent references; when metadata is missing, the UI
+shows it as unavailable. The architecture diagrams use recorded inspection
+summaries and do not load arbitrary uploaded model code for display.
 Later candidates build on the best recorded configuration but train from
 scratch, without inheriting its weights. The final test set is not used for
 selection. Local embedding retrieval can be assessed without Gemini using

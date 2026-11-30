@@ -18,6 +18,22 @@ def test_initial_page_does_not_start_a_run() -> None:
     assert not app.query_params.get("run")
 
 
+def test_dashboard_and_knowledge_browsing_do_not_launch_workflow(monkeypatch) -> None:
+    popen = MagicMock()
+    monkeypatch.setattr("subprocess.Popen", popen)
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=30).run()
+    next(item for item in app.radio if item.label == "Navigate").set_value("Dashboard").run()
+    assert not app.exception
+    assert any(item.label == "Knowledge documents" for item in app.metric)
+    next(item for item in app.radio if item.label == "Navigate").set_value("Knowledge base").run()
+    assert not app.exception
+    assert any(item.label == "Categories" and item.value == "8" for item in app.metric)
+    next(item for item in app.text_input if item.label == "Search titles and summaries").set_value("underfitting").run()
+    assert not app.exception
+    assert any("underfitting" in item.label.lower() for item in app.expander)
+    popen.assert_not_called()
+
+
 def test_start_and_rerun_do_not_launch_twice(monkeypatch) -> None:
     monkeypatch.setattr(gemini, "load_gemini_config", lambda: object())
     fake_process = MagicMock()
