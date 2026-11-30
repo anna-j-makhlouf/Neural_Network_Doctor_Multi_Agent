@@ -88,7 +88,11 @@ recommend exploratory or unconventional supported experiments. A source does
 not prove an improvement for this model. Never invent source metadata or
 quotations. Do not modify or train a model. If sources conflict or are weak,
 preserve that limitation. Return at most three concise recommendations and a
-summary. An empty list is appropriate when excerpts are not relevant."""
+summary. Consider alternative explanations and previous outcomes when available.
+Distinguish observations from hypotheses and identify advisory suggestions that
+cannot be executed: only learning rate, dropout, L2, hidden-layer width and
+early stopping are supported modifications. An empty list is appropriate when
+excerpts are not relevant."""
 
 
 def validate_sources(sources: Sequence[ResearchSource]) -> tuple[ResearchSource, ...]:
@@ -136,6 +140,18 @@ def research_messages(
             {"metric_name": objective.metric_name, "direction": objective.direction}
             if objective is not None else None
         ),
+        "measured_metrics": (
+            (state.evaluation_metrics or state.baseline_metrics).model_dump(mode="json", exclude_none=True)
+            if state.evaluation_metrics or state.baseline_metrics else None
+        ),
+        "prior_experiments": [
+            {"number": attempt.experiment_number, "modification": attempt.proposal.kind,
+             "status": attempt.status,
+             "measurements": next((result.validation_metrics.model_dump(mode="json", exclude_none=True)
+                                   for result in state.experiment_history
+                                   if result.experiment_number == attempt.experiment_number), None)}
+            for attempt in state.attempted_modifications[-3:]
+        ],
         "sources": [source.model_dump(mode="json") for source in sources],
     }
     return [

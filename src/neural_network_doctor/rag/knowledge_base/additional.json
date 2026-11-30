@@ -1,0 +1,23 @@
+[
+  {
+    "document_id": "kb_initialization_variability",
+    "title": "initialization variability (original technical synthesis)",
+    "source_reference": "https://keras.io/api/layers/initializers/",
+    "topic": "initialization",
+    "text": "Different random initial weights can change early learning and final scores. Record the seed and compare repeated training when the budget allows; a single weak run does not prove an initializer is unsuitable."
+  },
+  {
+    "document_id": "kb_small_improvement",
+    "title": "small improvement (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "experimentation",
+    "text": "A small increase on one validation split may be caused by sampling or training variation. Record the actual difference and retain the measured winner, but avoid claiming a reliable improvement without further independent evidence."
+  },
+  {
+    "document_id": "kb_compare_parent",
+    "title": "compare parent (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "adaptive_reasoning",
+    "text": "A candidate should be interpreted against the configuration it actually changed as well as the original baseline. If a candidate is worse, leave it visible and preserve the previous best; changing several settings at once limits causal interpretation."
+  }
+]

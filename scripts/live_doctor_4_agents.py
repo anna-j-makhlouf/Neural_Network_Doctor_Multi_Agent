@@ -174,18 +174,17 @@ def main() -> int:
     # All failure-prone API/RAG configuration checks happen before training or calls.
     gemini_config = load_gemini_config()
     embeddings = LocalSentenceTransformerEmbeddings()
-    # scripts/demo_rag.py --real-local populates doctor_research_demo,
-    # not the separate default production collection doctor_research.
+    # The expanded collection is built explicitly and does not overwrite the old index.
     store = ResearchVectorStore(
         embeddings,
         model_id=DEFAULT_EMBEDDING_MODEL,
         dimension=embeddings.dimension,
-        collection_name="doctor_research_demo",
+        collection_name="doctor_research_expanded",
     )
     if store.count() == 0:
-        raise RuntimeError("Local RAG collection is empty. Stop: do not substitute fake research.")
+        raise RuntimeError("Expanded RAG collection is empty. Run scripts/demo_rag.py --real-local --expanded first.")
     retriever = DiagnosisRetriever(store)
-    print(f"Local RAG: {store.count()} cached chunks in doctor_research_demo; no downloads requested")
+    print(f"Local RAG: {store.count()} cached chunks in doctor_research_expanded; no downloads requested")
     invocation_limit = MAX_GEMINI_INVOCATIONS * args.max_experiments
     print(f"Gemini model: {gemini_config.model}; retries: 0; max invocations: {invocation_limit}")
 
@@ -329,6 +328,7 @@ def main() -> int:
                           "max_experiments": args.max_experiments, "max_invocations": invocation_limit},
         "baseline_accuracy": getattr(state.baseline_metrics, "validation_accuracy", None),
         "baseline_learning_rate": state.baseline_learning_rate,
+        "dataset_ref": state.dataset_ref,
         "build_on_best": state.build_on_best,
         "objective": objective.model_dump(mode="json"),
         "baseline_score": getattr(state.baseline_metrics, objective.metric_name, None),
@@ -343,6 +343,7 @@ def main() -> int:
         "final_test_metrics": final_test_metrics,
         "decision": state.evaluation_decision,
         "evaluation_summary": state.evaluation_summary,
+        "final_report": state.final_report,
         "evaluation_findings": state.evaluation_findings,
         "stop_reason": state.routing_reason,
         "errors": state.errors,

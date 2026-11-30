@@ -294,3 +294,30 @@ artifact selection, and credential safety.
   is approximately one minute before its target end, without claiming
   uninterrupted productive work during any gaps in the session.
 
+# Expanded local research and interface (in progress)
+
+The expanded corpus has 50 documents across the original Keras summaries and
+eight technical categories. The real local index contains 50 chunks in the
+separate `doctor_research_expanded` collection. Original synthesized guidance
+is linked to source documentation and distinguishes advisory from executable
+operations. Rebuild with `scripts/demo_rag.py --real-local --expanded`.
+
+The local labelled retrieval check reported 14/15 scenarios with at least one
+pre-labelled relevant result among four, using cached sentence-transformer
+embeddings. This small hit-rate check is not a general benchmark; the missed
+scenario concerned a successful learning-rate change followed by dropout.
+The UI adds knowledge browsing, saved-run navigation, readable agent results,
+recorded parent information and available architecture metadata. Browser
+checks covered navigation, knowledge browsing, saved-run replay, and a model
+download whose SHA-256 matched the saved artifact. Some requested visualizations
+and multi-experiment browser scenarios still need further work and verification.
+
+On 2026-11-30 one browser-started live run used all four Gemini agents, the
+expanded local index and one real candidate. Gemini selected a learning-rate
+change from 0.00001 to 0.001 after Research retrieved `kb_low_learning_rate`.
+Validation accuracy changed from 0.1458333 to 0.8819444; the selected model's
+held-out test accuracy was 0.8194444. Six model invocations were used and no
+errors were recorded. The digits preset deliberately starts with a weak
+learning rate, so this result does not establish general superiority. Run ID:
+`2fd2c01155294f75937e86bc789ea3ad`.
+

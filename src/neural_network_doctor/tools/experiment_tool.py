@@ -1,3 +1,4 @@
+
 """One authorized LangChain tool for a measured, bounded Keras experiment.
 
 Only a proposal index crosses the model/tool boundary. The model, verified

@@ -122,9 +122,61 @@ def launch(run: dict) -> None:
         run["running"] = False
 
 
-st.set_page_config(page_title="Neural Network Doctor", layout="wide")
+st.set_page_config(page_title="Neural Network Doctor", layout="wide", initial_sidebar_state="expanded")
+st.markdown("""<style>
+.block-container {max-width: 1250px; padding-top: 2rem;}
+[data-testid="stMetric"] {border: 1px solid rgba(120,150,170,.25); border-radius: 10px; padding: 1rem;}
+h1 {font-size: 2.1rem !important; letter-spacing: -.02em;}
+[data-testid="stSidebar"] {border-right: 1px solid rgba(120,150,170,.18);}
+</style>""", unsafe_allow_html=True)
+page = st.sidebar.radio("Navigate", ["Investigation", "Saved investigations", "Knowledge base", "About"])
+if page == "About":
+    st.title("Neural Network Doctor")
+    st.write("Investigate a classifier with four collaborating Gemini agents, local research retrieval and measured Keras experiments.")
+    st.info("Supported models are built-in Sequential Dense/Dropout classification templates. Uploaded weights are not reused; each candidate trains from scratch.")
+    st.markdown("**Workflow:** Baseline training → Diagnosis → Research + local RAG → Modification → Experiment → Evaluation → Continue or finish")
+    st.caption("Agent interpretations are hypotheses. Python validates executable changes and selects the best measured model. Improvement is not guaranteed.")
+    st.stop()
+if page == "Knowledge base":
+    from neural_network_doctor.rag.documents import expanded_documents
+    st.title("Knowledge base")
+    st.caption("Original local technical summaries and syntheses. Browsing makes no Gemini calls.")
+    documents = expanded_documents()
+    categories = sorted({item.topic for item in documents})
+    category = st.selectbox("Category", ["All", *categories])
+    query = st.text_input("Search titles and summaries").strip().casefold()
+    matching = [item for item in documents if (category == "All" or item.topic == category)
+                and (not query or query in (item.title + " " + item.text).casefold())]
+    st.caption(f"{len(matching)} of {len(documents)} documents")
+    for document in matching:
+        with st.expander(document.title):
+            st.write(document.text)
+            st.caption(f"Category: {document.topic} · {document.source_type.replace('_', ' ')}")
+            st.link_button(document.source_title or "View source", document.source_reference)
+    st.info("Executable changes are limited to learning rate, dropout, L2, hidden-layer width and early stopping. Other topics are advisory.")
+    st.stop()
+if page == "Saved investigations":
+    st.title("Saved investigations")
+    st.caption("Read-only results; opening a run does not start training or call Gemini.")
+    root = ROOT / "artifacts" / "live_doctor_runs"
+    identifiers = sorted((item.name for item in root.iterdir() if item.is_dir() and re.fullmatch(r"[0-9a-f]{12,32}", item.name)), reverse=True) if root.is_dir() else []
+    available = [identifier for identifier in identifiers if saved_run(identifier) is not None]
+    if not available:
+        st.info("No readable saved investigations are available yet.")
+    else:
+        selected = st.selectbox("Saved run", available)
+        recovered = saved_run(selected)
+        result = json.loads(next(line.removeprefix("Result JSON: ") for line in recovered["lines"] if line.startswith("Result JSON: ")))
+        st.write({"Objective": result["objective"].get("metric_name"), "Completed experiments": len(result["experiments"]),
+                  "Best score": result.get("best_score"), "Workflow completed": result.get("workflow_completed", False)})
+        if st.button("Open investigation"):
+            st.query_params["run"] = selected
+            st.info("Select Investigation in the sidebar to view this saved run.")
+    st.stop()
 st.title("Neural Network Doctor")
 st.write("Investigate a classifier with Gemini and real Keras training.")
+st.caption("BASELINE  →  DIAGNOSIS  →  RESEARCH  →  MODIFICATION  →  EXPERIMENT  →  EVALUATION")
+st.subheader("Configure an investigation")
 input_mode = st.radio("Model and dataset", ["Digits CPU preset", "Upload supported template and data"])
 model_upload = data_upload = None
 if input_mode == "Digits CPU preset":
@@ -214,6 +266,9 @@ def show_run(identifier: str) -> None:
     else:
         st.error("The workflow stopped before completing. See its recorded output below.")
     lines = list(current["lines"])
+    if current["running"]:
+        events = [line for line in lines if line.startswith("Event:")]
+        st.write("Current recorded stage:", events[-1].removeprefix("Event: ") if events else "Waiting for the first event")
     result_lines = [line.removeprefix("Result JSON: ") for line in lines if line.startswith("Result JSON: ")]
     if result_lines:
         result = json.loads(result_lines[-1])
@@ -222,15 +277,44 @@ def show_run(identifier: str) -> None:
         metric_label = "Validation accuracy" if metric == "validation_accuracy" else "Validation loss"
         change_label = "Change (percentage points)" if metric == "validation_accuracy" else "Change in loss"
         baseline_details = result["baseline_details"]
+        cards = st.columns(3)
+        cards[0].metric("Baseline " + metric_label.lower(), f"{baseline:.4f}" if baseline is not None else "Unavailable")
+        best = result.get("best_score")
+        cards[1].metric("Best " + metric_label.lower(), f"{best:.4f}" if isinstance(best, (int, float)) else "Unavailable")
+        cards[2].metric("Completed experiments", len(result["experiments"]))
+        root = (ROOT / "artifacts" / "live_doctor_runs" / identifier).resolve()
+        baseline_metrics = {}
+        metadata_files = list(root.glob("baseline-*/metadata.json")) if root.is_dir() else []
+        if len(metadata_files) == 1:
+            metadata_file = metadata_files[0].resolve()
+            if metadata_file.is_relative_to(root) and metadata_file.stat().st_size <= 100_000:
+                try:
+                    baseline_metrics = json.loads(metadata_file.read_text()).get("validation_metrics", {})
+                except (OSError, ValueError):
+                    pass
+        if not isinstance(baseline_metrics, dict):
+            baseline_metrics = {}
         rows = [{"Model": "Baseline", "Status": "completed" if baseline is not None else "unavailable",
                  metric_label: baseline, change_label: 0.0 if baseline is not None else None,
+                 "Validation accuracy": baseline_metrics.get("validation_accuracy", result.get("baseline_accuracy") if metric != "validation_accuracy" else baseline),
+                 "Validation loss": baseline_metrics.get("validation_loss", baseline if metric == "validation_loss" else None),
+                 "Parent": None, "Modification": None,
                  "Parameters": baseline_details.get("parameter_count"),
                  "Seconds": baseline_details.get("elapsed_seconds")}]
+        scores_by_ref = {str(metadata_files[0].parent / "model.keras"): baseline} if len(metadata_files) == 1 else {}
+        scores_by_ref.update({item["model_ref"]: item["validation_metrics"].get(metric)
+                              for item in result["experiments"] if item.get("model_ref")})
         for experiment in result["experiments"]:
             score = experiment["validation_metrics"][metric]
             details = result["candidate_details"].get(str(experiment["experiment_number"]), {})
+            parent_score = scores_by_ref.get(details.get("parent_model_ref"))
             rows.append({"Model": f"Candidate {experiment['experiment_number']}", "Status": "completed",
                          metric_label: score,
+                         "Validation accuracy": experiment["validation_metrics"].get("validation_accuracy"),
+                         "Validation loss": experiment["validation_metrics"].get("validation_loss"),
+                         "Parent": details.get("parent_model_ref"),
+                         "Modification": (details.get("modification") or {}).get("kind") if isinstance(details.get("modification"), dict) else None,
+                         "Change from parent": ((score - parent_score) * (100 if metric == "validation_accuracy" else 1)) if parent_score is not None else None,
                          change_label: ((score - baseline) * (100 if metric == "validation_accuracy" else 1)) if baseline is not None else None,
                          "Parameters": details.get("parameter_count"),
                          "Seconds": details.get("elapsed_seconds")})
@@ -245,6 +329,55 @@ def show_run(identifier: str) -> None:
                       "Candidates start from the original baseline configuration")
             st.caption(f"Original baseline learning rate: {result['baseline_learning_rate']:.6g}. {policy} and train from scratch.")
         st.dataframe(rows, hide_index=True)
+        measured_rows = [{"Model": row["Model"], metric_label: row[metric_label]} for row in rows
+                         if row.get(metric_label) is not None]
+        if len(measured_rows) > 1:
+            st.caption(f"Recorded {metric_label.lower()} by model; {'higher' if metric == 'validation_accuracy' else 'lower'} is better.")
+            st.bar_chart(measured_rows, x="Model", y=metric_label)
+            running_best = None
+            series = []
+            for row in measured_rows:
+                score = row[metric_label]
+                if running_best is None or (score > running_best if metric == "validation_accuracy" else score < running_best):
+                    running_best = score
+                series.append({"Model": row["Model"], "Best so far": running_best})
+            st.caption("Best verified objective after each completed model.")
+            st.line_chart(series, x="Model", y="Best so far")
+        st.caption("Candidates build on the best recorded configuration when enabled, but train independently from scratch; trained weights are not inherited.")
+        if result.get("candidate_details"):
+            with st.expander("Experiment lineage"):
+                for number, details in result["candidate_details"].items():
+                    st.write(f"Candidate {number}")
+                    st.write("Recorded parent:", details.get("parent_model_ref") or "Unavailable")
+                    st.write("Applied change:", details.get("modification") or "Unavailable")
+                    record = next((item for item in result["experiments"] if str(item["experiment_number"]) == str(number)), None)
+                    if record:
+                        st.write("Measured objective:", record["validation_metrics"].get(metric, "Unavailable"))
+                        if record.get("model_ref") == result.get("best_model"):
+                            st.success("Selected best model")
+        with st.expander("Recorded model architectures"):
+            references = []
+            if len(metadata_files) == 1:
+                references.append(("Baseline", str(metadata_files[0].parent / "model.keras")))
+            references.append(("Selected model", result.get("best_model")))
+            references.extend((f"Candidate {item['experiment_number']}", item.get("model_ref")) for item in result["experiments"])
+            shown = False
+            for name, ref in references:
+                if not ref:
+                    continue
+                artifact_root = (ROOT / "artifacts" / "live_doctor_runs" / identifier).resolve()
+                metadata = (ROOT / ref).resolve().with_name("metadata.json")
+                if metadata.is_relative_to(artifact_root) and metadata.is_file() and metadata.stat().st_size <= 100_000:
+                    try:
+                        architecture = json.loads(metadata.read_text()).get("architecture_summary")
+                    except (OSError, ValueError):
+                        architecture = None
+                    if architecture:
+                        st.write(name)
+                        st.code(architecture.replace(" -> ", "\n    ↓\n") if isinstance(architecture, str) else json.dumps(architecture, indent=2), language=None)
+                        shown = True
+            if not shown:
+                st.caption("Architecture metadata is unavailable for this saved run.")
         st.write(f"Stop reason: {result['stop_reason'] or 'not available'}")
         if result.get("evaluation_summary"):
             st.write("Evaluation agent:", result["evaluation_summary"])
@@ -254,6 +387,15 @@ def show_run(identifier: str) -> None:
             st.write("Final held-out test metrics (selected model only):", result["final_test_metrics"])
         with st.expander("AI diagnosis, research and proposals (unverified reasoning)"):
             st.caption("Agent claims may be wrong. The comparison table is based on recorded measurements.")
+            for diagnosis in result["diagnoses"]:
+                st.write(f"**{diagnosis.get('issue', 'Finding')}** · {diagnosis.get('certainty', 'uncertainty unavailable')}")
+                st.write(diagnosis.get("evidence", "Evidence unavailable"))
+            for evidence in result["research"]:
+                st.write("**Research:**", evidence.get("recommendation", "Unavailable"))
+                st.caption(evidence.get("source", "Source unavailable"))
+            for proposal in result["proposals"]:
+                st.write(f"**Proposal: {proposal.get('kind', 'unknown')}**", proposal.get("parameters", {}))
+                st.write(proposal.get("rationale", "Reasoning unavailable"))
             st.json({key: result[key] for key in ("diagnoses", "research", "proposals", "failed_experiments")})
             if result.get("agent_history"):
                 st.write("Agent responses by iteration")
@@ -280,6 +422,9 @@ def show_run(identifier: str) -> None:
                     st.line_chart(losses)
         st.download_button("Download run summary", json.dumps(result, indent=2),
                            file_name=f"doctor-{identifier}.json", mime="application/json", on_click="ignore")
+        if result.get("final_report"):
+            st.download_button("Download diagnostic report", result["final_report"],
+                               file_name=f"doctor-report-{identifier}.txt", mime="text/plain", on_click="ignore")
     with st.expander("Run events and results", expanded=True):
         st.code("\n".join(line for line in lines if not line.startswith("Result JSON: ")) or "Starting…", language=None)
     refs = [line.split(": ", 1)[1] for line in lines if line.startswith("Final best model reference: ")]

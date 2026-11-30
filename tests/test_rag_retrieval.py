@@ -12,6 +12,7 @@ from neural_network_doctor.rag.retrieval import (
     DiagnosisRetriever, build_diagnosis_query, retrieve_research_sources,
 )
 from neural_network_doctor.rag.store import RAGStoreError, ResearchVectorStore
+from neural_network_doctor.utils.metrics import StandardMetrics
 
 
 def _store(tmp_path) -> ResearchVectorStore:
@@ -39,6 +40,17 @@ def test_query_comes_from_actual_diagnosis_and_objective() -> None:
     assert build_diagnosis_query(DoctorState()) is None
     with pytest.raises(RAGStoreError, match="query limit"):
         build_diagnosis_query(_state().with_updates(diagnosis_summary="x" * 2500))
+
+
+def test_query_includes_available_measured_metrics_and_learning_rate() -> None:
+    state = _state().with_updates(
+        baseline_metrics=StandardMetrics(validation_accuracy=0.6, validation_loss=1.2),
+        baseline_learning_rate=0.001,
+    )
+    query = build_diagnosis_query(state)
+    assert "validation_accuracy=0.6" in query
+    assert "validation_loss=1.2" in query
+    assert "learning rate: 0.001" in query
 
 
 def test_retrieval_ranks_relevant_excerpt_and_preserves_exact_source(tmp_path) -> None:

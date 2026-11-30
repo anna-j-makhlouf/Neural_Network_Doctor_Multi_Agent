@@ -13,7 +13,7 @@ from langchain_core.embeddings import Embeddings
 
 from neural_network_doctor.agents.research import research_messages, validate_sources
 from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState
-from neural_network_doctor.rag.documents import bundled_documents
+from neural_network_doctor.rag.documents import bundled_documents, expanded_documents
 from neural_network_doctor.rag.embeddings import (
     DEFAULT_EMBEDDING_MODEL, EmbeddingSetupError, LocalSentenceTransformerEmbeddings,
 )
@@ -36,7 +36,7 @@ class DemoFakeEmbeddings(Embeddings):
         return [self.embed_query(text) for text in texts]
 
 
-def run_demo(directory: Path, *, real_local: bool) -> int:
+def run_demo(directory: Path, *, real_local: bool, expanded: bool = False) -> int:
     try:
         embeddings = (
             LocalSentenceTransformerEmbeddings() if real_local else DemoFakeEmbeddings()
@@ -45,9 +45,9 @@ def run_demo(directory: Path, *, real_local: bool) -> int:
         dimension = embeddings.dimension if real_local else len(DemoFakeEmbeddings._TERMS) + 1
         store = ResearchVectorStore(
             embeddings, model_id=model_id, dimension=dimension,
-            persist_directory=directory, collection_name="doctor_research_demo",
+            persist_directory=directory, collection_name="doctor_research_expanded" if expanded else "doctor_research_demo",
         )
-        count = store.index_documents(bundled_documents())
+        count = store.index_documents(expanded_documents() if expanded else bundled_documents(), synchronize=expanded)
         state = DoctorState(diagnosis_findings=[DiagnosisFinding(
             issue="Possible overfitting", evidence="Supplied training and validation metrics show a gap.",
             certainty="suspected",
@@ -74,11 +74,12 @@ def run_demo(directory: Path, *, real_local: bool) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--real-local", action="store_true", help="Use a pre-downloaded local SentenceTransformer model.")
+    parser.add_argument("--expanded", action="store_true", help="Build the separate expanded corpus collection.")
     args = parser.parse_args(argv)
     if args.real_local:
-        return run_demo(DEFAULT_STORE, real_local=True)
+        return run_demo(DEFAULT_STORE, real_local=True, expanded=args.expanded)
     with tempfile.TemporaryDirectory(prefix="doctor-rag-demo-") as directory:
-        return run_demo(Path(directory), real_local=False)
+        return run_demo(Path(directory), real_local=False, expanded=args.expanded)
 
 
 if __name__ == "__main__":

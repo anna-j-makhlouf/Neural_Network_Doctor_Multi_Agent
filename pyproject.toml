@@ -12,6 +12,9 @@ requires-python = ">=3.10,<3.14"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"neural_network_doctor.rag" = ["knowledge_base/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

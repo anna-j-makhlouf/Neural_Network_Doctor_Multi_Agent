@@ -1,0 +1,44 @@
+[
+  {
+    "document_id": "kb_low_learning_rate",
+    "title": "low learning rate (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/",
+    "topic": "optimization",
+    "text": "Slow, consistent improvement at a very low learning rate can indicate slow optimization. Test a higher supported learning rate while holding other settings fixed; a wider network may not help if the update size is the bottleneck."
+  },
+  {
+    "document_id": "kb_high_learning_rate",
+    "title": "high learning rate (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/",
+    "topic": "optimization",
+    "text": "Highly variable loss or divergence may arise when updates are too large. Compare a lower learning rate with the same data and training budget; other causes such as scaling or noisy labels remain possible."
+  },
+  {
+    "document_id": "kb_learning_rate_sensitivity",
+    "title": "learning rate sensitivity (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/",
+    "topic": "optimization",
+    "text": "Different learning rates can produce materially different training curves even for the same architecture. Compare one bounded change at a time, and retain the best verified configuration; the best setting is model- and data-dependent."
+  },
+  {
+    "document_id": "kb_adam_sgd",
+    "title": "adam sgd (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/",
+    "topic": "optimization",
+    "text": "Adam and SGD use different update rules and can respond differently to the same learning rate. Inspect the actual optimizer before interpreting a rate; changing optimizer is advisory and is not an executable modification in this application."
+  },
+  {
+    "document_id": "kb_momentum",
+    "title": "momentum (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/",
+    "topic": "optimization",
+    "text": "Momentum changes how successive SGD updates accumulate and may affect convergence or oscillation. Investigate the configured optimizer before proposing a rate change; momentum changes themselves require manual intervention."
+  },
+  {
+    "document_id": "kb_batch_and_schedule",
+    "title": "batch and schedule (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/",
+    "topic": "optimization",
+    "text": "Batch size affects update frequency and noise, while schedules vary the rate over training. Compare runs only under compatible budgets and splits; schedules and batch-size modifications are advisory rather than supported agent operations."
+  }
+]

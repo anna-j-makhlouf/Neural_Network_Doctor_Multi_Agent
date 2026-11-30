@@ -1,0 +1,37 @@
+[
+  {
+    "document_id": "kb_controlled_comparison",
+    "title": "controlled comparison (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "experimentation",
+    "text": "Use the same dataset splits, objective and training budget when comparing a candidate with its baseline. Change one factor when practical; an observed difference on one split does not establish broad superiority."
+  },
+  {
+    "document_id": "kb_test_set",
+    "title": "test set (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "experimentation",
+    "text": "Use validation measurements to select among candidates and reserve a separate test set for the selected model. Repeatedly using test results during search leaks information and makes the final estimate less trustworthy."
+  },
+  {
+    "document_id": "kb_random_variation",
+    "title": "random variation (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "experimentation",
+    "text": "Small validation differences may result from split or training variability. Treat one run as preliminary evidence, retain exact measurements, and use repeated independent evaluations when the available budget permits."
+  },
+  {
+    "document_id": "kb_reproducibility",
+    "title": "reproducibility (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "experimentation",
+    "text": "Record the split, random seed, model configuration and training budget to make comparisons easier to reproduce. A fixed seed does not ensure bitwise identical results across hardware or software versions."
+  },
+  {
+    "document_id": "kb_validation_overfitting",
+    "title": "validation overfitting (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "experimentation",
+    "text": "Repeated selection against a single validation split can overfit the selection process even when individual models are trained correctly. Limit the search and keep the final test separate; more experiments do not guarantee better generalization."
+  }
+]

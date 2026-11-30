@@ -1,0 +1,37 @@
+[
+  {
+    "document_id": "kb_failed_candidate",
+    "title": "failed candidate (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "adaptive_reasoning",
+    "text": "A candidate that reduces validation performance is still an informative measured experiment. Compare it with its actual parent and retain the best verified model; failure does not by itself prove the proposed mechanism was wrong."
+  },
+  {
+    "document_id": "kb_preserve_best",
+    "title": "preserve best (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "adaptive_reasoning",
+    "text": "When building on a measured best configuration, retain previously successful settings unless the next experiment deliberately changes them. Candidates in this application train independently from scratch rather than inheriting trained weights."
+  },
+  {
+    "document_id": "kb_combined_changes",
+    "title": "combined changes (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "adaptive_reasoning",
+    "text": "A useful prior learning-rate change and a later regularization change may interact. Compare the combined candidate with its actual parent, preserve the baseline, and avoid attributing a difference to a single factor when multiple settings changed."
+  },
+  {
+    "document_id": "kb_alternative_hypotheses",
+    "title": "alternative hypotheses (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "adaptive_reasoning",
+    "text": "If a proposed optimization change does not help, revisit alternative explanations such as data quality, capacity or excessive regularization. Do not repeat an identical experiment or treat an unsuccessful result as a software failure."
+  },
+  {
+    "document_id": "kb_diminishing_returns",
+    "title": "diminishing returns (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "adaptive_reasoning",
+    "text": "As measured gains shrink, an additional experiment may be less valuable than preserving the current best configuration. Consider budget and measurement noise; do not promise that another change will improve the selected objective."
+  }
+]

@@ -1,0 +1,44 @@
+[
+  {
+    "document_id": "kb_underfitting",
+    "title": "underfitting (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "diagnosis",
+    "text": "Low training and validation accuracy with a small gap can reflect underfitting, but slow optimization, excessive regularization, limited data, and insufficient training can look similar. Compare the loss trajectory and test one learning-rate or width change before attributing the result to capacity."
+  },
+  {
+    "document_id": "kb_overfitting",
+    "title": "overfitting (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "diagnosis",
+    "text": "A widening training-validation gap accompanied by worsening validation loss can suggest overfitting, though a distribution shift or unrepresentative validation split is another explanation. Compare a controlled dropout or L2 change; too much regularization can also reduce training performance."
+  },
+  {
+    "document_id": "kb_stagnating_loss",
+    "title": "stagnating loss (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "diagnosis",
+    "text": "A flat training loss may result from the learning rate, data preparation, optimizer, or limited capacity. Inspect the recorded rate and input pipeline before comparing a supported learning-rate change; a single plateau does not establish its cause."
+  },
+  {
+    "document_id": "kb_unstable_curves",
+    "title": "unstable curves (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "diagnosis",
+    "text": "Oscillating or diverging loss can suggest an overly aggressive learning rate, but noisy data and batch effects are alternatives. Compare a lower rate under the same split and budget; finite fluctuating curves alone do not prove exploding gradients."
+  },
+  {
+    "document_id": "kb_healthy_training",
+    "title": "healthy training (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "diagnosis",
+    "text": "When both training and validation improve and the gap remains modest, immediate architectural changes may be unnecessary. Retain the measured baseline and consider whether another bounded comparison is worth its cost; a small validation set may obscure real variation."
+  },
+  {
+    "document_id": "kb_chance_performance",
+    "title": "chance performance (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "diagnosis",
+    "text": "Accuracy close to a class-frequency baseline can reflect failure to learn, class imbalance, label problems, or insufficient training. Inspect class frequencies and loss trends; chance-level accuracy alone cannot identify a cause. Data investigation is advisory."
+  }
+]

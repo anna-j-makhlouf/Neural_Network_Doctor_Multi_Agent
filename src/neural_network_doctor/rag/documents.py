@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import json
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -19,10 +21,11 @@ class KnowledgeDocument(BaseModel):
     document_id: str
     title: str = Field(min_length=1, max_length=180)
     source_reference: str = Field(min_length=1, max_length=500)
+    source_title: str | None = Field(default=None, max_length=180)
     topic: str = Field(min_length=1, max_length=80)
     text: str = Field(min_length=1, max_length=12_000)
     source_type: Literal[
-        "original_summary_of_official_documentation", "local_demonstration"
+        "original_summary_of_official_documentation", "original_synthesis", "local_demonstration"
     ] = "original_summary_of_official_documentation"
 
     @field_validator("document_id")
@@ -122,3 +125,29 @@ def bundled_documents() -> tuple[KnowledgeDocument, ...]:
         document_id=identifier, title=title, topic=topic,
         source_reference=reference, text=summary,
     ) for identifier, title, topic, reference, summary in rows)
+
+
+def expanded_documents() -> tuple[KnowledgeDocument, ...]:
+    """Load the original sources and separately maintained troubleshooting notes."""
+    directory = Path(__file__).with_name("knowledge_base")
+    documents = list(bundled_documents())
+    source_titles = {
+        "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit": "TensorFlow: Overfit and underfit",
+        "https://keras.io/api/optimizers/": "Keras: Optimizers",
+        "https://keras.io/api/layers/core_layers/dense/": "Keras: Dense layer",
+        "https://keras.io/api/layers/initializers/": "Keras: Layer weight initializers",
+        "https://scikit-learn.org/stable/common_pitfalls.html": "scikit-learn: Common pitfalls and recommended practices",
+        "https://www.tensorflow.org/tutorials/structured_data/imbalanced_data": "TensorFlow: Classification on imbalanced data",
+        "https://developers.google.com/machine-learning/crash-course/overfitting/data-characteristics": "Google: Datasets: Data characteristics",
+    }
+    for path in sorted(directory.glob("*.json")):
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        for row in rows:
+            documents.append(KnowledgeDocument.model_validate({
+                **row, "source_type": "original_synthesis",
+                "source_title": row.get("source_title", source_titles.get(row["source_reference"])),
+            }))
+    identifiers = [document.document_id for document in documents]
+    if len(set(identifiers)) != len(identifiers):
+        raise ValueError("Knowledge document IDs must be unique")
+    return tuple(documents)

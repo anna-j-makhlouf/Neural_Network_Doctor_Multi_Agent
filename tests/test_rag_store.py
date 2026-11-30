@@ -36,6 +36,23 @@ def test_chroma_index_is_idempotent_persistent_and_attributed(tmp_path) -> None:
     assert result[0].source_reference == bundled_documents()[0].source_reference
 
 
+def test_larger_corpus_can_be_indexed_and_searched(tmp_path) -> None:
+    store = _store(tmp_path)
+    template = bundled_documents()[0]
+    documents = [template.model_copy(update={"document_id": f"topic_{index}"}) for index in range(40)]
+    assert store.index_documents(documents) == 40
+    assert store.count() == 40
+    assert store.search("overfitting", top_k=1)[0].source_id.startswith("topic_")
+
+
+def test_explicit_synchronization_removes_retired_documents(tmp_path) -> None:
+    store = _store(tmp_path)
+    first, second = bundled_documents()[:2]
+    store.index_documents([first, second])
+    store.index_documents([first], synchronize=True)
+    assert set(store._store.get(include=[])["ids"]) == {"keras_dropout_c0"}
+
+
 def test_reindex_updates_only_own_document_and_removes_stale_chunks(tmp_path) -> None:
     store = _store(tmp_path)
     first, second = bundled_documents()[:2]

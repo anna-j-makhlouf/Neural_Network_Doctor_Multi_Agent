@@ -5,7 +5,17 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from neural_network_doctor.rag.documents import KnowledgeDocument, bundled_documents, chunk_document
+from neural_network_doctor.rag.documents import KnowledgeDocument, bundled_documents, chunk_document, expanded_documents
+
+
+def test_expanded_documents_are_unique_bounded_and_attributed() -> None:
+    documents = expanded_documents()
+    assert len(documents) >= 50
+    assert len({item.document_id for item in documents}) == len(documents)
+    assert {"diagnosis", "optimization", "architecture", "regularization", "initialization", "data", "experimentation", "adaptive_reasoning"} <= {item.topic for item in documents}
+    for document in documents:
+        assert document.source_reference.startswith("https://")
+        assert all(chunk.as_research_source() for chunk in chunk_document(document))
 
 
 def test_bundled_documents_have_verified_local_summary_provenance() -> None:

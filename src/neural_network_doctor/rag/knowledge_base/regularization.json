@@ -1,0 +1,44 @@
+[
+  {
+    "document_id": "kb_dropout_generalization",
+    "title": "dropout generalization (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "regularization",
+    "text": "Dropout changes training-time activations and may reduce overfitting. Test a modest dropout modification when a widening validation gap supports it; high dropout may impair learning and does not guarantee improved validation accuracy."
+  },
+  {
+    "document_id": "kb_excess_dropout",
+    "title": "excess dropout (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "regularization",
+    "text": "When both training and validation performance decline after dropout, excessive regularization is one possible explanation. Compare against the parent configuration and consider a smaller rate; random variation and other changes can also explain the result."
+  },
+  {
+    "document_id": "kb_l2_tradeoffs",
+    "title": "l2 tradeoffs (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "regularization",
+    "text": "L2 regularization adds a weight penalty to the optimized loss and can improve generalization in some settings. Compare validation performance and training curves under a controlled setting; regularization penalties can change the meaning of total loss."
+  },
+  {
+    "document_id": "kb_dropout_l2_interaction",
+    "title": "dropout l2 interaction (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "regularization",
+    "text": "Dropout and L2 both constrain fitting but affect training differently. Combining them may underfit; measure changes separately before interpreting their interaction, and retain the previous best when a candidate performs worse."
+  },
+  {
+    "document_id": "kb_early_stopping",
+    "title": "early stopping (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "regularization",
+    "text": "Early stopping monitors a specified metric and patience controls how long training continues without improvement. It can limit unnecessary epochs, but short patience on a noisy validation curve can stop too early; compare actual epoch counts."
+  },
+  {
+    "document_id": "kb_l1_advisory",
+    "title": "l1 advisory (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
+    "topic": "regularization",
+    "text": "L1 penalizes absolute weight magnitudes, while L2 penalizes squared magnitudes. L1 is advisory here, not an available automatic modification; current loss and accuracy alone cannot establish that a particular penalty will help."
+  }
+]

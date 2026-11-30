@@ -21,6 +21,28 @@ def build_diagnosis_query(state: DoctorState) -> str | None:
         parts.append(state.diagnosis_summary)
     if state.optimization_objective:
         parts.append(f"Objective: {state.optimization_objective.metric_name} {state.optimization_objective.direction}")
+    metrics = state.evaluation_metrics or state.baseline_metrics
+    if metrics:
+        parts.append("Measured metrics: " + ", ".join(
+            f"{key}={value}" for key, value in metrics.model_dump(exclude_none=True).items()
+            if key != "additional_metrics"
+        ))
+    if state.best_learning_rate is not None or state.baseline_learning_rate is not None:
+        rate = state.best_learning_rate if state.best_learning_rate is not None else state.baseline_learning_rate
+        parts.append(f"Current best learning rate: {rate}")
+    architecture = state.best_architecture_summary or state.architecture_summary
+    if architecture and len(architecture) <= 600:
+        parts.append(f"Current architecture: {architecture}")
+    if state.training_history:
+        for name in ("training_loss", "validation_loss", "training_accuracy", "validation_accuracy"):
+            values = getattr(state.training_history, name)
+            if values and len(values) > 1:
+                parts.append(f"{name} first={values[0]} last={values[-1]}")
+    for attempt in state.attempted_modifications[-3:]:
+        result = next((item for item in state.experiment_history if item.experiment_number == attempt.experiment_number), None)
+        score = (getattr(result.validation_metrics, state.optimization_objective.metric_name, None)
+                 if result and state.optimization_objective else None)
+        parts.append(f"Attempt {attempt.experiment_number}: {attempt.proposal.kind}, {attempt.status}, objective={score}")
     query = ". ".join(parts)
     if len(query) > MAX_QUERY_CHARS:
         raise RAGStoreError("Diagnosis text exceeds the retrieval query limit")

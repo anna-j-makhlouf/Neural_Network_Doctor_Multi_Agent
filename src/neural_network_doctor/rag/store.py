@@ -76,18 +76,18 @@ class ResearchVectorStore:
 
     def index_documents(
         self, documents: Sequence[KnowledgeDocument], *, chunk_size: int = 900,
-        overlap: int = 180,
+        overlap: int = 180, synchronize: bool = False,
     ) -> int:
         """Upsert stable IDs, then remove stale chunks for those documents only."""
-        if len(documents) > 20:
-            raise RAGStoreError("Knowledge base is limited to 20 documents")
+        if len(documents) > 100:
+            raise RAGStoreError("Knowledge base is limited to 100 documents per indexing operation")
         validated = [KnowledgeDocument.model_validate(item) for item in documents]
         ids = [item.document_id for item in validated]
         if len(ids) != len(set(ids)):
             raise RAGStoreError("Knowledge document IDs must be unique")
         chunks = [chunk for doc in validated for chunk in chunk_document(doc, chunk_size=chunk_size, overlap=overlap)]
-        if len(chunks) > 100:
-            raise RAGStoreError("Knowledge base exceeds 100 chunks")
+        if len(chunks) > 500:
+            raise RAGStoreError("Knowledge base exceeds 500 chunks per indexing operation")
         for chunk in chunks:
             try:
                 chunk.as_research_source()
@@ -108,6 +108,11 @@ class ResearchVectorStore:
                 stale = previous - {chunk.chunk_id for chunk in own}
                 if stale:
                     self._store.delete(ids=sorted(stale))
+            if synchronize:
+                existing = set(self._store.get(include=[])["ids"])
+                stale = existing - {chunk.chunk_id for chunk in chunks}
+                if stale:
+                    self._store.delete(ids=sorted(stale))
         except Exception:
             raise RAGStoreError("Knowledge indexing failed") from None
         return len(chunks)
@@ -125,13 +130,13 @@ class ResearchVectorStore:
         count = self.count()
         if not count:
             return ()
-        if count > 100:
+        if count > 500:
             raise RAGStoreError("Collection exceeds the supported retrieval size")
         try:
             ranked = self._store.similarity_search_with_score(query, k=count)
         except Exception:
             raise RAGStoreError("Vector retrieval failed") from None
-        candidates: list[tuple[float, ResearchSource]] = []
+        candidates: list[tuple[float, ResearchSource, str]] = []
         for document, distance in ranked:
             metadata = document.metadata
             try:
@@ -147,14 +152,14 @@ class ResearchVectorStore:
             except Exception:
                 raise RAGStoreError("Retrieved chunk has invalid source metadata") from None
             if max_distance is None or distance <= max_distance:
-                candidates.append((float(distance), source))
+                candidates.append((float(distance), source, str(metadata["document_id"])))
         candidates.sort(key=lambda item: (item[0], item[1].source_id))
         chosen: list[ResearchSource] = []
         seen: set[str] = set()
-        for _, source in candidates:
-            if source.source_id not in seen:
+        for _, source, document_id in candidates:
+            if document_id not in seen:
                 chosen.append(source)
-                seen.add(source.source_id)
+                seen.add(document_id)
             if len(chosen) == top_k:
                 break
         return validate_sources(chosen)

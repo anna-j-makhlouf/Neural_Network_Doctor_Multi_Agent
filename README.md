@@ -1,6 +1,48 @@
 
 # AI Neural Network Doctor
 
+## Local application and expanded research index
+
+The Streamlit application investigates supported Keras Sequential Dense/Dropout
+classification templates using four Gemini agents, local vector retrieval and
+real bounded training. Uploaded models are treated as architecture templates:
+their trained weights are not reused. The selected model is determined from
+measured validation results; improvement is not guaranteed.
+
+With the environment and local embedding model already installed, build the
+expanded index and start the interface:
+
+```bash
+.venv/bin/python scripts/demo_rag.py --real-local --expanded
+.venv/bin/streamlit run app.py
+```
+
+The index command uses the cached `all-MiniLM-L6-v2` model and does not call
+Gemini. It synchronizes the separate `doctor_research_expanded` collection;
+the original `doctor_research_demo` collection is retained. Run it again after
+adding, editing or removing bundled knowledge documents. The live application
+requires this expanded collection. Files under `rag/knowledge_base/` contain
+original local syntheses linked to their sources, not source quotations.
+The corpus spans diagnosis, optimization, architecture, regularization,
+initialization, data, experimentation and adaptive reasoning. Only learning
+rate, dropout, L2, hidden-layer width and early stopping are executable changes;
+other techniques are advisory.
+
+Choose Investigation to configure a digits preset or supported `.keras` template
+and `.npz` dataset. Starting a run uses Gemini and may incur charges. Saved
+investigations can be reopened without training or API calls. Their recorded
+results include model downloads when the artifact is still available; the
+Knowledge base page provides local browsing and links to source references.
+Later candidates build on the best recorded configuration but train from
+scratch, without inheriting its weights. The final test set is not used for
+selection. Local embedding retrieval can be assessed without Gemini using
+`.venv/bin/python scripts/evaluate_retrieval.py`.
+
+Limitations: a single validation split and bounded search do not establish
+general superiority. Some older saved results do not contain architecture or
+parent metadata. The knowledge summaries are advisory, not guarantees; review
+their cited sources and validate any unsupported intervention manually.
+
 A multi-agent LLM application that investigates, modifies, retrains, and evaluates existing neural networks.
 
 Built as a practical project for COE548 — Large Language Models.

@@ -1,0 +1,37 @@
+[
+  {
+    "document_id": "kb_normalization",
+    "title": "normalization (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "data",
+    "text": "Large feature-scale differences can affect optimization. Fit any learned scaling on training data only, apply the same transform to validation and test data, and compare fairly; preprocessing changes are advisory in this application."
+  },
+  {
+    "document_id": "kb_data_leakage",
+    "title": "data leakage (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "data",
+    "text": "Preprocessing fitted on validation or test examples leaks information and can inflate apparent generalization. Separate splits before fitting transforms and reserve the test set; changing the data pipeline is a manual step."
+  },
+  {
+    "document_id": "kb_class_imbalance",
+    "title": "class imbalance (original technical synthesis)",
+    "source_reference": "https://www.tensorflow.org/tutorials/structured_data/imbalanced_data",
+    "topic": "data",
+    "text": "Aggregate accuracy may conceal minority-class failures on imbalanced data. Inspect class counts and per-class measures before attributing poor performance to model capacity; class weighting is advisory and is not executed automatically."
+  },
+  {
+    "document_id": "kb_label_quality",
+    "title": "label quality (original technical synthesis)",
+    "source_reference": "https://developers.google.com/machine-learning/crash-course/overfitting/data-characteristics",
+    "topic": "data",
+    "text": "Incorrect or noisy labels can limit achievable performance and cause confusing training curves. Inspect representative examples and label generation before enlarging the model; this requires manual data review."
+  },
+  {
+    "document_id": "kb_validation_shift",
+    "title": "validation shift (original technical synthesis)",
+    "source_reference": "https://scikit-learn.org/stable/common_pitfalls.html",
+    "topic": "data",
+    "text": "An unrepresentative or small validation split can create noisy measurements or a persistent training-validation gap. Check the split and class distribution without using the held-out test set for selection; model modification may not solve data shift."
+  }
+]

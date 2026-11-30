@@ -138,3 +138,10 @@ and are not inferred here.
 | Failure recovery | Injected candidate failure and later real training pass offline; live failure recovery remains unverified. |
 | Browser experience | A real browser-started Gemini run completed; refresh preserved its run ID and the downloaded model matched and reloaded. Uploading a user model in a live run remains unverified. |
 | Scientific comparison | One weak-baseline live result and scripted offline examples only; no matched multi-seed or search baselines. |
+
+# Research corpus update
+
+The application includes a separate expanded local Chroma collection with 50
+technical summaries and syntheses. Retrieval uses local sentence-transformer
+embeddings; adding knowledge does not itself guarantee better model outcomes.
+Executable model changes remain limited to the existing supported operations.

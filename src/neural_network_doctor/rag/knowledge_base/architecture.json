@@ -1,0 +1,37 @@
+[
+  {
+    "document_id": "kb_dense_width",
+    "title": "dense width (original technical synthesis)",
+    "source_reference": "https://keras.io/api/layers/core_layers/dense/",
+    "topic": "architecture",
+    "text": "A Dense layer's units set its output width; changing hidden width also changes parameter count and capacity. If optimized training loss still plateaus, compare a wider hidden layer; optimization or data issues can produce the same symptom."
+  },
+  {
+    "document_id": "kb_excess_capacity",
+    "title": "excess capacity (original technical synthesis)",
+    "source_reference": "https://keras.io/api/layers/core_layers/dense/",
+    "topic": "architecture",
+    "text": "A large model with excellent training performance but a widening validation gap may have more capacity than the available data supports. Test a narrower hidden layer or regularization under the same protocol; a gap can also reflect distribution shift."
+  },
+  {
+    "document_id": "kb_insufficient_capacity",
+    "title": "insufficient capacity (original technical synthesis)",
+    "source_reference": "https://keras.io/api/layers/core_layers/dense/",
+    "topic": "architecture",
+    "text": "Persistent poor training fit after reasonable optimization may justify testing additional hidden width. A weak learning rate or excessive regularization remains an alternative; greater width increases compute and may worsen generalization."
+  },
+  {
+    "document_id": "kb_architecture_cost",
+    "title": "architecture cost (original technical synthesis)",
+    "source_reference": "https://keras.io/api/layers/core_layers/dense/",
+    "topic": "architecture",
+    "text": "Increasing hidden width increases the number of parameters and training cost, and may affect generalization. Compare parameter counts and measured validation results instead of assuming the larger model is better."
+  },
+  {
+    "document_id": "kb_activation_behavior",
+    "title": "activation behavior (original technical synthesis)",
+    "source_reference": "https://keras.io/api/layers/core_layers/dense/",
+    "topic": "architecture",
+    "text": "Dense activations affect the transformation learned between layers. Saturation or inactive ReLU units are possible hypotheses, but cannot be confirmed from accuracy alone; changing activation is advisory and not a supported automatic operation."
+  }
+]
