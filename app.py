@@ -92,12 +92,16 @@ def launch(run: dict) -> None:
     temp_dir = None
     try:
         input_args = []
+        if run.get("inspect_execution"):
+            input_args.append("--inspect-execution")
+        if run.get("preset"):
+            input_args.extend(["--preset", run["preset"]])
         if run["model_bytes"] is not None:
             temp_dir = tempfile.TemporaryDirectory(prefix="neural-doctor-input-")
             model_path, data_path = Path(temp_dir.name) / "model.keras", Path(temp_dir.name) / "data.npz"
             model_path.write_bytes(run.pop("model_bytes"))
             data_path.write_bytes(run.pop("data_bytes"))
-            input_args = ["--model-file", str(model_path), "--dataset-file", str(data_path)]
+            input_args.extend(["--model-file", str(model_path), "--dataset-file", str(data_path)])
         process = subprocess.Popen(
             [sys.executable, "-u", str(ROOT / "scripts/live_doctor_4_agents.py"), "--live",
              "--seed", str(run["seed"]), "--epochs", str(run["epochs"]),
@@ -152,7 +156,7 @@ if page == "Dashboard":
     cards[1].metric("Knowledge documents", len(documents))
     cards[2].metric("Saved investigations", len(saved))
     st.markdown("**Four specialists:** Diagnosis · Research + RAG · Modification · Evaluation")
-    st.markdown("**Supported experiments:** learning rate, dropout, L2 regularization, hidden-layer width and early stopping.")
+    st.markdown("**Supported experiments:** learning rate, optimizer, norm clipping, SGD momentum, Adam betas, dropout, L1 and L2, hidden-layer width, activation, initializer and early stopping.")
     st.button("Start a new investigation", type="primary", on_click=navigate, args=("New investigation",))
     st.caption("Agent interpretations are hypotheses. Python validates executable changes and selects the best measured model. Improvement is not guaranteed.")
     st.stop()
@@ -180,7 +184,34 @@ if page == "Knowledge base":
             st.write(document.text)
             st.caption(f"Category: {category_for(document)} · {document.source_type.replace('_', ' ')}")
             st.link_button(document.source_title or "View source", document.source_reference)
-    st.info("Executable changes are limited to learning rate, dropout, L2, hidden-layer width and early stopping. Other topics are advisory.")
+    st.info("Executable changes include learning rate, optimizer, norm clipping, SGD momentum, Adam betas, dropout, L1, L2, hidden-layer width, activation, initializer and early stopping. Other topics are advisory.")
+    st.subheader("Semantic search")
+    st.caption("Searches the existing local index. No Gemini calls, training, or reindexing.")
+    semantic_query = st.text_input("Describe a training issue")
+    if st.button("Search local index"):
+        if not semantic_query.strip():
+            st.info("Enter a question to search the local knowledge index.")
+        else:
+            try:
+                import chromadb
+                from neural_network_doctor.rag.embeddings import DEFAULT_EMBEDDING_MODEL, LocalSentenceTransformerEmbeddings
+                from neural_network_doctor.rag.store import DEFAULT_STORE, ResearchVectorStore
+                if not (DEFAULT_STORE / "chroma.sqlite3").is_file():
+                    raise ValueError("index unavailable")
+                client = chromadb.PersistentClient(path=str(DEFAULT_STORE))
+                client.get_collection("doctor_research_expanded")
+                embeddings = LocalSentenceTransformerEmbeddings()
+                store = ResearchVectorStore(embeddings, model_id=DEFAULT_EMBEDDING_MODEL,
+                                            dimension=embeddings.dimension, collection_name="doctor_research_expanded")
+                sources = store.search(semantic_query)
+                if not sources:
+                    st.info("No matching passage met the existing retrieval settings.")
+                for source in sources:
+                    st.markdown(f"**{source.title}**")
+                    st.write(source.excerpt)
+                    st.link_button("Source: " + source.source_id, source.source_reference)
+            except Exception:
+                st.warning("The existing local index or embedding model is unavailable. Build the index using the README instructions.")
     st.stop()
 if page == "Saved investigations":
     st.title("Saved investigations")
@@ -217,7 +248,7 @@ if page == "New investigation":
     input_mode = st.radio("Model and dataset", ["Digits CPU preset", "Upload supported template and data"])
     model_upload = data_upload = None
     if input_mode == "Digits CPU preset":
-        st.caption("The preset intentionally uses a very low starting learning rate to make optimization issues observable; it is not a representative trained model.")
+        st.caption("Choose a digits starting configuration below. Each baseline is trained from scratch.")
     else:
         st.caption("Supported: built-in float32 Sequential Dense/Dropout .keras model and .npz containing numeric x and integer class-index y arrays. Custom code is not loaded. The uploaded model is a template: baseline and candidates are initialized and trained from scratch; uploaded weights are not used as the baseline.")
         model_upload = st.file_uploader("Model template (.keras)", type=["keras"])
@@ -228,11 +259,22 @@ if page == "New investigation":
     st.caption(f"At most {max_experiments} candidate(s) and {6 * max_experiments} Gemini model invocations; the agent may stop earlier.")
     objective = st.selectbox("Optimization objective", ["validation_accuracy", "validation_loss"],
                              format_func=lambda name: "Maximize validation accuracy" if name == "validation_accuracy" else "Minimize validation loss")
+    preset = "slow"
+    if input_mode == "Digits CPU preset":
+        preset_names = {"slow": "Slow convergence · very low learning rate",
+                        "unstable": "High learning rate · possible instability",
+                        "narrow": "Narrow hidden layers · limited capacity",
+                        "regularized": "High dropout · regularization",
+                        "overfit": "Larger model · smaller development set",
+                        "healthy": "Standard learning rate · comparison"}
+        preset = st.selectbox("Digits scenario", list(preset_names), format_func=preset_names.get)
+        st.caption("These are starting configurations, not diagnoses. Their observed behavior can vary with seed and training budget.")
     columns = st.columns(3)
     seed = int(columns[0].number_input("Random seed", min_value=0, max_value=2**31 - 1, value=42))
     epochs = int(columns[1].number_input("Epochs per training run", min_value=1, max_value=20, value=5))
     batch_size = int(columns[2].number_input("Batch size", min_value=1, max_value=256, value=32))
     st.info("A run uses your configured Gemini API key and local research index. Provider requests may incur charges. Live status is held in memory; completed results are saved locally for read-only replay.")
+    inspect_execution = st.checkbox("Record technical execution details", help="Opt in to local redacted message previews and checkpoint summaries. These can contain investigation context.")
     try:
         load_gemini_config()
         provider_ready = True
@@ -277,6 +319,8 @@ if page == "New investigation":
                 run = {"id": run_id, "running": True, "lines": [], "exit_code": None,
                        "seed": seed, "epochs": epochs, "batch_size": batch_size, "objective": objective,
                        "max_experiments": max_experiments,
+                       "preset": preset if input_mode == "Digits CPU preset" else None,
+                       "inspect_execution": inspect_execution,
                        "model_bytes": model_upload.getvalue() if model_upload else None,
                        "data_bytes": data_upload.getvalue() if data_upload else None}
                 registry[run_id] = run
@@ -405,6 +449,11 @@ def show_run(identifier: str) -> None:
                     st.caption(label)
                     st.bar_chart(available, x="Model", y=label)
         st.caption("Candidates build on the best recorded configuration when enabled, but train independently from scratch; trained weights are not inherited.")
+        with st.expander("Recorded optimizer configurations"):
+            st.write("Baseline", baseline_details.get("compilation") or "Unavailable")
+            for number, details in result.get("candidate_details", {}).items():
+                st.write(f"Candidate {number}", details.get("compilation") or "Unavailable")
+            st.caption("AdamW weight decay belongs to the optimizer configuration and is distinct from an L2 kernel penalty.")
         if result.get("experiments") or result.get("failed_experiments"):
             st.subheader("Experiment lineage")
             baseline_ref = str(metadata_files[0].parent / "model.keras") if len(metadata_files) == 1 else None
@@ -515,6 +564,25 @@ def show_run(identifier: str) -> None:
                      for number, details in result["candidate_details"].items()})
         with st.expander("Tool requests and responses"):
             st.json(result["tool_trace"])
+        with st.expander("Technical execution: messages and checkpoints"):
+            st.caption("Optional recorded messages are previews, may contain investigation context, and do not require another model call. Raw structured-provider messages may be unavailable.")
+            messages = result.get("inspected_messages") or []
+            checkpoints = result.get("checkpoint_history") or []
+            if messages:
+                for message in messages:
+                    st.markdown(f"**{message.get('agent', 'Agent')} · {message.get('direction', '')} · {message.get('type', 'message')} · iteration {message.get('iteration', '?')}**")
+                    st.code(message.get("content", ""), language=None)
+                    if message.get("tool_calls") and message["tool_calls"] != "[]":
+                        st.caption("Tool calls: " + message["tool_calls"])
+                    if message.get("tool_call_id"):
+                        st.caption(f"Tool {message.get('tool_name') or 'unknown'} · call ID {message['tool_call_id']}")
+            else:
+                st.caption("Detailed message capture was not enabled for this run. Existing tool exchanges are available above.")
+            if checkpoints:
+                st.write("In-memory checkpoint history (recorded while the runner was active)")
+                st.dataframe(checkpoints, hide_index=True)
+            else:
+                st.caption("No checkpoint history was recorded for this run.")
         with st.expander("Training curves"):
             import pandas as pd
             choices = {f"Candidate {number}": data for number, data in result["candidate_details"].items()}

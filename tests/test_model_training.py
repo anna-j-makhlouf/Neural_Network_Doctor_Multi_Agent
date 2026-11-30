@@ -49,7 +49,13 @@ _PARAMETERS = {
     "learning_rate": {"value": 0.003},
     "dropout": {"rate": 0.2},
     "l2": {"factor": 0.001},
+    "l1": {"target_layer_index": 0, "factor": 0.001},
     "layer_width": {"target_layer_index": 0, "units": 8},
+    "activation": {"target_layer_index": 0, "activation": "tanh"},
+    "initializer": {"target_layer_index": 0, "initializer": "he_normal"},
+    "optimizer": {"name": "SGD"},
+    "gradient_clipping": {"clipnorm": 1.0},
+    "adam_beta": {"beta_1": 0.8},
     "early_stopping": {"monitor": "val_loss", "patience": 1,
                        "restore_best_weights": True},
 }
@@ -134,6 +140,18 @@ def test_all_supported_proposals_produce_real_measured_artifacts(
     assert all(np.array_equal(before, after) for before, after in zip(original_weights, model.get_weights()))
     assert int(model.optimizer.iterations.numpy()) == 0
     assert DoctorState.model_validate_json(result.state.model_dump_json()) == result.state
+
+
+def test_sgd_momentum_runs_through_training_engine(tmp_path: Path) -> None:
+    model, data = _model(), _data()
+    model.compile(optimizer=tf.keras.optimizers.SGD(0.01), loss="binary_crossentropy", metrics=["accuracy"])
+    state, _ = _state(model, data)
+    _, proposals = validate_modification_report({"proposals": [{"kind": "momentum", "parameters": {"momentum": 0.8},
+        "rationale": "Test SGD momentum.", "research_evidence_index": 0}], "summary": "One trial."}, state)
+    state = state.with_updates(proposed_modifications=proposals)
+    outcome = run_controlled_experiment(model, proposals[0], state=state, data=data, config=_config(data), output_dir=tmp_path / "artifacts")
+    assert outcome.error is None and outcome.candidate is not None
+    assert outcome.candidate.model.optimizer.momentum == pytest.approx(0.8)
 
 
 def test_real_fit_changes_weights_and_evaluate_matches_recorded_metric(tmp_path: Path) -> None:
@@ -249,10 +267,11 @@ def test_budget_and_split_mismatch_fail_before_training(tmp_path: Path) -> None:
     assert not (tmp_path / "unused").exists()
 
 
-def test_l2_validation_loss_comparison_is_rejected_before_fit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["l1", "l2"])
+def test_regularized_validation_loss_comparison_is_rejected_before_fit(tmp_path: Path, kind: str) -> None:
     model, data = _model(), _data()
     objective = OptimizationObjective(metric_name="validation_loss", direction="minimize")
-    state, proposal = _state(model, data, kind="l2", objective=objective)
+    state, proposal = _state(model, data, kind=kind, objective=objective)
     with pytest.raises(ModelTrainingError, match="not comparable"):
         run_controlled_experiment(
             model, proposal, state=state, data=data,

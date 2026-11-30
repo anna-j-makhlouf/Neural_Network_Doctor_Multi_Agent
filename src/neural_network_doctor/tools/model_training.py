@@ -13,6 +13,7 @@ import time
 import uuid
 import json
 import math
+import zipfile
 from dataclasses import dataclass
 from collections.abc import Callable
 from pathlib import Path
@@ -34,7 +35,7 @@ from neural_network_doctor.graph.state import (
 )
 from neural_network_doctor.tools.model_inspection import inspect_model
 from neural_network_doctor.tools.model_modification import (
-    CompilationSettings, CompilationSpec, MAX_MODEL_PARAMETERS,
+    CompilationSettings, CompilationSpec, MAX_MODEL_PARAMETERS, _OPTIMIZERS, _primitive_config,
     ModelModificationError, ModelModificationResult,
     apply_model_modification, build_fresh_supported_clone,
 )
@@ -275,6 +276,7 @@ def _metadata(
             "optimizer": compilation.optimizer, "loss": compilation.loss,
             "metrics": list(compilation.metrics),
             "learning_rate": compilation.learning_rate, "source": compilation.source,
+            "optimizer_config": model.optimizer.get_config(),
         },
         "modification": (
             {"kind": modification.kind, "parameters": modification.parameters,
@@ -368,8 +370,10 @@ def train_baseline(
         architecture_summary=baseline.architecture_summary, training_history=history,
         evaluation_metrics=metrics, optimization_objective=config.objective,
         baseline_metrics=metrics, baseline_learning_rate=compilation.learning_rate,
+        baseline_optimizer=compilation.optimizer, baseline_optimizer_config=baseline.model.optimizer.get_config(),
         best_architecture_summary=baseline.architecture_summary,
         best_learning_rate=compilation.learning_rate,
+        best_optimizer=compilation.optimizer, best_optimizer_config=baseline.model.optimizer.get_config(),
         baseline_protocol=protocol, experiment_protocol=protocol,
         best_model_ref=baseline.model_ref, best_validation_score=score, stage="training",
     )
@@ -411,8 +415,8 @@ def run_controlled_experiment(
         raise ModelTrainingError("data", "State dataset reference differs from the verified data.")
     if state.optimization_objective is not None and state.optimization_objective != config.objective:
         raise ModelTrainingError("objective", "State objective differs from the training objective.")
-    if proposal.kind == "l2" and config.objective.metric_name == "validation_loss":
-        raise ModelTrainingError("comparison", "L2 total validation loss is not comparable with an unregularized baseline.")
+    if proposal.kind in ("l1", "l2") and config.objective.metric_name == "validation_loss":
+        raise ModelTrainingError("comparison", f"{proposal.kind.upper()} total validation loss is not comparable with the baseline.")
     protocol = _protocol(config, data)
     if state.experiment_protocol is not None:
         try:
@@ -442,9 +446,9 @@ def run_controlled_experiment(
         "copied_compatible_weights", "fresh_initialization"
     ) or candidate_modification.model is baseline_model:
         raise ModelTrainingError("initialization", "Candidate initialization policy is unsupported.")
-    if proposal.kind == "layer_width" and candidate_modification.weight_policy != "fresh_initialization":
+    if proposal.kind in ("layer_width", "initializer") and candidate_modification.weight_policy != "fresh_initialization":
         raise ModelTrainingError("initialization", "A width change requires fresh initialization.")
-    if proposal.kind != "layer_width" and candidate_modification.weight_policy != "copied_compatible_weights":
+    if proposal.kind not in ("layer_width", "initializer") and candidate_modification.weight_policy != "copied_compatible_weights":
         raise ModelTrainingError("initialization", "Compatible candidate weights were not copied from the fresh baseline.")
     if any(
         not np.array_equal(left, right)
@@ -486,6 +490,8 @@ def run_controlled_experiment(
         optimization_objective=config.objective,
         baseline_metrics=baseline.metrics,
         baseline_learning_rate=baseline.compilation.learning_rate,
+        baseline_optimizer=baseline.compilation.optimizer,
+        baseline_optimizer_config=baseline.model.optimizer.get_config(),
         baseline_protocol=protocol,
         experiment_protocol=protocol,
         stage="training",
@@ -648,8 +654,8 @@ def run_continued_experiment(
         raise ModelTrainingError("state", "A completed, measured baseline and prior experiment are required.")
     if state.current_experiment >= state.max_experiments:
         raise ModelTrainingError("budget", "The experiment attempt budget is exhausted.")
-    if proposal.kind == "l2" and config.objective.metric_name == "validation_loss":
-        raise ModelTrainingError("comparison", "L2 total validation loss is not comparable with an unregularized baseline.")
+    if proposal.kind in ("l1", "l2") and config.objective.metric_name == "validation_loss":
+        raise ModelTrainingError("comparison", f"{proposal.kind.upper()} total validation loss is not comparable with the baseline.")
     _verify_data(data, config)
     protocol = _protocol(config, data)
     try:
@@ -721,7 +727,6 @@ def run_continued_experiment(
             parent_metadata = prior_metadata[parent_ref]
             parent_compilation = parent_metadata["compilation"]
             if (not isinstance(parent_compilation, dict)
-                    or parent_compilation.get("optimizer") != actual.optimizer
                     or parent_compilation.get("loss") != actual.loss
                     or parent_compilation.get("metrics") != list(actual.metrics)):
                 raise ValueError("Parent compilation is incompatible")
@@ -737,10 +742,32 @@ def run_continued_experiment(
             if parent_metadata.get("parent_model_ref") != parent_attempt.parent_model_ref:
                 raise ValueError("Parent ancestry differs from recorded attempt")
             parent_model = tf.keras.models.load_model(parent_ref, compile=False, safe_mode=True)
-            optimizer_config = source_model.optimizer.get_config()
+            with zipfile.ZipFile(parent_ref) as archive:
+                info = archive.getinfo("config.json")
+                if info.file_size > MAX_METADATA_BYTES:
+                    raise ValueError("Saved model configuration is oversized")
+                serialized = json.loads(archive.read(info))["compile_config"]["optimizer"]
+            if (not isinstance(serialized, dict) or serialized.get("module") != "keras.optimizers"
+                    or serialized.get("registered_name") is not None
+                    or serialized.get("class_name") not in _OPTIMIZERS):
+                raise ValueError("Saved optimizer is unsupported")
+            optimizer_class = _OPTIMIZERS[serialized["class_name"]]
+            if optimizer_class.__name__ != parent_compilation.get("optimizer"):
+                raise ValueError("Saved optimizer differs from recorded configuration")
+            recorded_config = parent_compilation.get("optimizer_config")
+            optimizer_config = serialized.get("config")
+            if not isinstance(optimizer_config, dict) or not _primitive_config(optimizer_config):
+                raise ValueError("Saved optimizer configuration is unavailable")
+            if recorded_config is not None and recorded_config != optimizer_config:
+                raise ValueError("Saved optimizer settings differ from recorded configuration")
+            if recorded_config is None:
+                expected_config = source_model.optimizer.get_config()
+                expected_config["learning_rate"] = parent_rate
+                if optimizer_class is not type(source_model.optimizer) or optimizer_config != expected_config:
+                    raise ValueError("Legacy optimizer settings cannot be verified")
             optimizer_config["learning_rate"] = parent_rate
             parent_model.compile(
-                optimizer=type(source_model.optimizer).from_config(optimizer_config),
+                optimizer=optimizer_class.from_config(optimizer_config),
                 loss=actual.loss, metrics=list(actual.metrics),
                 run_eagerly=False, steps_per_execution=1, jit_compile=False,
             )
@@ -750,7 +777,7 @@ def run_continued_experiment(
             active_early_stopping = _verified_active_stopping(state, parent_ref)
             if inherited != active_early_stopping:
                 raise ValueError("Parent callback differs from recorded ancestry")
-        except (KeyError, ValueError, TypeError, AttributeError, StopIteration, ModelModificationError):
+        except (KeyError, ValueError, TypeError, AttributeError, StopIteration, ModelModificationError, zipfile.BadZipFile):
             raise ModelTrainingError("artifact", "The best configuration could not be safely reconstructed.") from None
     try:
         _seed(config.seed, config.deterministic)
@@ -766,8 +793,8 @@ def run_continued_experiment(
         return ContinuedTrainingOutcome(candidate=None, state=failed, assessment=None, error=safe)
     if (
         modification.model is fresh_baseline_template
-        or (proposal.kind == "layer_width" and modification.weight_policy != "fresh_initialization")
-        or (proposal.kind != "layer_width" and modification.weight_policy != "copied_compatible_weights")
+        or (proposal.kind in ("layer_width", "initializer") and modification.weight_policy != "fresh_initialization")
+        or (proposal.kind not in ("layer_width", "initializer") and modification.weight_policy != "copied_compatible_weights")
     ):
         raise ModelTrainingError("initialization", "Candidate initialization policy is unsupported.")
     original_weights = fresh_baseline_template.get_weights()

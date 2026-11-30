@@ -1,25 +1,26 @@
 # Neural Network Doctor — Project Evidence
 
-## Purpose
+## Project overview
 
 The application investigates whether collaborating language-model agents can
 propose useful changes to an existing classifier and test them with controlled
 experiments. It does not guarantee improvement or claim a novel or optimal
 architecture-discovery method.
 
-## System
+## System architecture
 
 The shared `DoctorState` is a Pydantic model containing model and dataset
 descriptions, metrics, agent outputs, attempt history, messages and routing
 decisions. The live improvement graph connects Diagnosis, Research,
 Modification, an experiment tool, Evaluation and conditional routing. A
 continuing evaluation can return to the first three agents with measured
-experiment feedback; this adaptive path has offline mocked-agent coverage but
-has not yet been tested with multiple live iterations. The existing separate
+experiment feedback. Later live runs recorded multiple iterations, while
+coverage of all possible failure and continuation paths remains incomplete. The existing separate
 memory graph uses LangGraph `InMemorySaver` and provides thread isolation and
 message inspection. The improvement graph also accepts an in-memory saver and
-thread ID; the demo runner uses one for its process lifetime. The browser cannot
-yet inspect or resume those runner checkpoints after the process exits.
+thread ID; the demo runner uses one for its process lifetime. The browser can
+show summaries captured during an opted-in run, but cannot restore or resume
+the runner's in-memory checkpoints after the process exits.
 
 Research uses a local Chroma vector index and sentence-transformer embeddings.
 The Research Agent requests a retrieval tool and receives matching tool
@@ -32,10 +33,11 @@ limits remain checked. Messages and source excerpts are untrusted input.
 
 ```mermaid
 flowchart LR
-  D[Diagnosis] --> R[Research and retrieval tool]
+  B[Real baseline training] --> D[Diagnosis]
+  D --> R[Research and retrieval tool]
   R --> M[Modification]
   M --> Q{Budget and routing}
-  Q -->|continue| T[Experiment tool: baseline and candidate]
+  Q -->|continue| T[Experiment tool: candidate training]
   T -->|completed or recorded failure| E[Evaluation]
   T -->|blocking error| Q
   E -->|continue| D
@@ -47,7 +49,80 @@ The separate read-only memory graph is not part of these edges. The live
 runner uses an in-memory checkpointer for the improvement graph while its
 process is alive. Models and data remain outside the shared state.
 
+## State design and node descriptions
+
+`DoctorState` contains optional model and dataset references, numerical metric
+records and histories, lists of Pydantic findings and experiment records, a
+bounded attempt counter, routing decisions and LangChain messages. Unavailable
+observations remain absent rather than being fabricated. Nodes return partial
+updates: baseline training records verified metrics and protocol; Diagnosis
+records findings and a summary; Research records attributed evidence;
+Modification records proposals; the experiment node records completed or
+failed attempts; Evaluation records its interpretation and decision; routing
+records whether to continue or finish and why. The message reducer preserves
+message identity. Python enforces the experiment budget and selects the best
+measured model.
+
+## Tools, RAG, prompting and structured output
+
+The tool registry assigns `get_verified_diagnostic_observations` to Diagnosis;
+the current live Diagnosis node uses structured output directly and does not
+bind that tool. Research can request that tool and `retrieve_neural_network_research`.
+Modification can request `run_verified_experiment` only in an authorized
+session; Evaluation has no execution tool. Tool calls use LangChain messages
+and validated arguments. Diagnosis, Research, Modification and Evaluation use
+Pydantic `DiagnosisReport`, `ResearchReport`, `ModificationReport` and
+`EvaluationReport` outputs respectively. Prompts distinguish hypotheses from
+measurements and provide the agent with the context it needs; Python owns
+execution, numerical comparison and selection.
+
+The current engine supports learning-rate, dropout, L1, L2, hidden-layer width,
+hidden-layer activation, initializer, optimizer, gradient-clipping, SGD
+momentum, Adam beta and early-stopping changes. Optimizer selection covers Adam,
+SGD, RMSprop and AdamW. AdamW's decoupled weight decay is an optimizer setting,
+distinct from an L2 kernel penalty. L1 and L2 changes are not compared using
+total validation loss because their penalties change that loss. New optimizer
+operations have local training and reconstruction checks, but were not selected
+in the latest live demonstration.
+
+## Message handling, checkpoints and conditional routing
+
+The opt-in technical view records redacted previews of actual model input
+messages, available AI tool requests, tool responses and parsed structured
+outputs. The two recent live runs below captured actual SystemMessage,
+HumanMessage, AI tool-call and ToolMessage examples. The existing structured
+output interface did not expose ordinary raw AI responses in these runs; the
+parsed output must not be presented as a raw message. Raw input previews can
+still contain investigation context even after common credential patterns are
+redacted.
+
+The live runner uses LangGraph `InMemorySaver` with a thread ID. When inspection
+is enabled, it reads checkpoint history while the process is alive and saves
+selected summaries for later display. A saved-summary replay does not restore
+the in-memory checkpoint. Real routing records the decision, reason and attempt
+count; the latest run terminated because its single-candidate budget was used.
+
+## Recent verified results
+
+Two subsequent single-candidate live digits investigations used real Gemini
+responses, local semantic retrieval and real Keras training. Both used six
+Gemini invocations and recorded 11 in-memory checkpoint snapshots.
+
+| Run | Starting condition | Change selected | Baseline validation accuracy | Candidate validation accuracy | Selected model held-out test accuracy |
+| --- | --- | --- | ---: | ---: | ---: |
+| `c0e54830112601` | Very low learning rate, 2 epochs | Learning rate to 0.001 | 0.1493 | 0.5625 | 0.5528 |
+| `c0e54830112602` | High learning rate, 5 epochs | Early stopping | 0.7674 | 0.9132 | 0.9111 |
+
+Both used one candidate and stopped at the attempt budget. The high-rate
+baseline's validation loss increased late in training; the agent treated a
+learning-rate explanation as suspected. These are small demonstrations, not a
+matched study or proof that the system reliably improves arbitrary models.
+
 ## Observed live experiment
+
+The following earlier run IDs and numbers are retained as historical project
+records. Their artifacts are not all present in the current workspace; the two
+`c0e548...` runs above have locally available summaries.
 
 One authorized run, `53fe0a495e8a`, used local sklearn digits and six Gemini
 model invocations. A separately trained diagnostic clone measured 10.56%
@@ -110,7 +185,7 @@ Evaluation request was rate-limited. Python retained the measured winner;
 no final AI interpretation was available. All candidates were initialized and
 trained afresh, not continued from trained weights.
 
-## Reproduction and limitations
+## Setup, reproducibility and limitations
 
 Install `requirements.txt`, configure the Gemini key in `.env`, prepare the
 cached local RAG index and run `.venv/bin/streamlit run app.py`. The current
@@ -124,6 +199,12 @@ modification set is intentionally limited; the UI, upload path, and live multi-i
 workflow have not yet received a complete browser-driven live verification.
 Routine tests use mocks for provider calls. Team contributions were not supplied
 and are not inferred here.
+
+## Team contributions
+
+**To be completed by the team:** list the actual members and their meaningful
+contributions. No names or work assignments have been inferred. Confirm the
+team-size requirement or any approved exception with the course staff.
 
 ## Course evidence and remaining work
 
@@ -141,7 +222,17 @@ and are not inferred here.
 
 # Research corpus update
 
-The application includes a separate expanded local Chroma collection with 50
+The application includes a separate expanded local Chroma collection with 53
 technical summaries and syntheses. Retrieval uses local sentence-transformer
 embeddings; adding knowledge does not itself guarantee better model outcomes.
 Executable model changes remain limited to the existing supported operations.
+
+The local comparison in `scripts/compare_retrieval.py` used the same local
+embedding model, 15 queries, retrieval depth and phrase-based relevance rules
+for both corpora. On the recorded run the original five-document corpus had
+8/15 hits and the expanded 53-document corpus 15/15. These permissive automatic
+phrase labels are approximate, are not a human relevance assessment, and do
+not prove that either corpus improves a model.
+
+Team member names, individual contributions, and the six-page final PDF still
+need to be supplied and checked before submission.

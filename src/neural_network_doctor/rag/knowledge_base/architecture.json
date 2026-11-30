@@ -32,6 +32,6 @@
     "title": "activation behavior (original technical synthesis)",
     "source_reference": "https://keras.io/api/layers/core_layers/dense/",
     "topic": "architecture",
-    "text": "Dense activations affect the transformation learned between layers. Saturation or inactive ReLU units are possible hypotheses, but cannot be confirmed from accuracy alone; changing activation is advisory and not a supported automatic operation."
+    "text": "Dense activations affect transformations between layers. Saturation or inactive ReLU units are possible hypotheses, but cannot be confirmed from accuracy alone. A controlled hidden-layer activation change is supported; preserve the classifier output activation and compare measured results."
   }
 ]

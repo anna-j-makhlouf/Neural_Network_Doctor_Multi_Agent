@@ -25,14 +25,14 @@
     "title": "adam sgd (original technical synthesis)",
     "source_reference": "https://keras.io/api/optimizers/",
     "topic": "optimization",
-    "text": "Adam and SGD use different update rules and can respond differently to the same learning rate. Inspect the actual optimizer before interpreting a rate; changing optimizer is advisory and is not an executable modification in this application."
+    "text": "Adam and SGD use different update rules and can respond differently to the same learning rate. Inspect the actual optimizer before interpreting a rate. Test an optimizer switch with a preserved learning rate, but do not assume the same rate is optimal for both."
   },
   {
     "document_id": "kb_momentum",
     "title": "momentum (original technical synthesis)",
     "source_reference": "https://keras.io/api/optimizers/",
     "topic": "optimization",
-    "text": "Momentum changes how successive SGD updates accumulate and may affect convergence or oscillation. Investigate the configured optimizer before proposing a rate change; momentum changes themselves require manual intervention."
+    "text": "Momentum changes how successive SGD updates accumulate and may affect convergence or oscillation. It can be tested on SGD while preserving the other settings; it is not an independent operation for a currently configured Adam optimizer."
   },
   {
     "document_id": "kb_batch_and_schedule",

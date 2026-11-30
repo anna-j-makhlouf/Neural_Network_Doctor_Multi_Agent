@@ -1,0 +1,23 @@
+[
+  {
+    "document_id": "kb_adamw_decay",
+    "title": "AdamW and decoupled weight decay (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/adamw/",
+    "topic": "optimization",
+    "text": "AdamW combines adaptive optimization with decoupled weight decay. Switching to AdamW uses its optimizer defaults while preserving the existing learning rate; its weight decay is an optimizer setting and is not identical to an L2 kernel loss penalty. Compare measured results under the same experimental budget."
+  },
+  {
+    "document_id": "kb_rmsprop",
+    "title": "RMSprop comparison (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/rmsprop/",
+    "topic": "optimization",
+    "text": "RMSprop scales updates using a moving average of squared gradients. It is an alternative optimizer worth testing when investigating convergence; an optimizer switch does not prove improvement, and the preserved learning rate may need its own later experiment."
+  },
+  {
+    "document_id": "kb_adam_beta",
+    "title": "Adam moment parameters (original technical synthesis)",
+    "source_reference": "https://keras.io/api/optimizers/adam/",
+    "topic": "optimization",
+    "text": "Adam beta parameters control the decay rates of its first- and second-moment estimates. Changing them is a hypothesis about optimization dynamics, not evidence that gradients were measured. Compare under a fixed protocol and preserve the current optimizer and unrelated settings."
+  }
+]

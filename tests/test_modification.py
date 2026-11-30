@@ -271,6 +271,14 @@ def test_prompt_preserves_all_fields_at_explicit_limits() -> None:
     assert payload["optimization_objective"]["description"] == "o" * 500
 
 
+def test_prompt_includes_current_best_optimizer_settings() -> None:
+    state = _state(build_on_best=True, baseline_optimizer="Adam", best_optimizer="SGD",
+                   best_optimizer_config={"learning_rate": 0.01, "momentum": 0.8})
+    payload = json.loads(modification_messages(state)[1].content)
+    assert payload["current_optimizer"] == "SGD"
+    assert payload["current_optimizer_config"]["momentum"] == 0.8
+
+
 def test_existing_evidence_index_is_operational_boundary_not_semantic_approval() -> None:
     state = _state(research_evidence=[ResearchEvidence(
         source="dropout | Keras note", recommendation=(

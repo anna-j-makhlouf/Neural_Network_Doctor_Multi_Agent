@@ -17,6 +17,38 @@ expanded index and start the interface:
 .venv/bin/streamlit run app.py
 ```
 
+For a new installation on macOS or Linux with Python 3.11 available:
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pip install -e . --no-deps
+cp -n .env.example .env
+```
+
+Add your Gemini key to the local `.env` file; do not commit it. The embedding
+model requires a separate one-time download, after which indexing and search
+use its local cache:
+
+```bash
+python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu", trust_remote_code=False)'
+python scripts/demo_rag.py --real-local --expanded
+streamlit run app.py
+```
+
+For an explicitly authorized CLI investigation with one candidate and
+optional local technical previews:
+
+```bash
+python scripts/live_doctor_4_agents.py --live --max-experiments 1 --inspect-execution
+```
+
+This command calls Gemini and trains real models. The runner disables SDK
+retries and caps model invocations at six per allowed candidate; it may stop
+earlier. Technical previews can contain investigation context even after
+credential-pattern redaction.
+
 The index command uses the cached `all-MiniLM-L6-v2` model and does not call
 Gemini. It synchronizes the separate `doctor_research_expanded` collection;
 the original `doctor_research_demo` collection is retained. Run it again after
@@ -24,8 +56,10 @@ adding, editing or removing bundled knowledge documents. The live application
 requires this expanded collection. Files under `rag/knowledge_base/` contain
 original local syntheses linked to their sources, not source quotations.
 The corpus spans diagnosis, optimization, architecture, regularization,
-initialization, data, experimentation and adaptive reasoning. Only learning
-rate, dropout, L2, hidden-layer width and early stopping are executable changes;
+initialization, data, experimentation and adaptive reasoning. Executable changes
+include learning rate, dropout, L1, L2, hidden-layer width, activation,
+initializer, optimizer selection, norm clipping, SGD momentum, Adam beta settings
+and early stopping;
 other techniques are advisory.
 
 Choose New investigation to configure a digits preset or supported `.keras` template
@@ -43,6 +77,28 @@ Later candidates build on the best recorded configuration but train from
 scratch, without inheriting its weights. The final test set is not used for
 selection. Local embedding retrieval can be assessed without Gemini using
 `.venv/bin/python scripts/evaluate_retrieval.py`.
+
+Compare the original and expanded corpora using the same local embedding model,
+queries and retrieval settings with `.venv/bin/python scripts/compare_retrieval.py`.
+It saves a JSON report under `artifacts/retrieval_evaluations/`; the shared
+phrase-based labels are approximate. The Knowledge base page also provides
+semantic search of the existing index without training or Gemini calls.
+
+For a new live run, **Record technical execution details** (or the runner's
+`--inspect-execution` flag) records bounded, redacted message previews and
+checkpoint summaries in its local run summary. These may still contain
+investigation context. Structured-output calls expose parsed Pydantic results;
+raw provider messages may be unavailable. A saved summary is not restoration
+of the process-local LangGraph checkpoint, and older runs lack these traces.
+
+The digits selector offers six starting configurations: a very low learning
+rate, a high learning rate, narrow layers, high dropout, a larger model with a
+small development set, and a standard learning-rate comparison. Their names
+describe experimental conditions, not verified diagnoses. The original low
+learning-rate preset remains the default. Run the real, offline baseline checks
+with `.venv/bin/python scripts/check_presets.py`; add `--preset overfit` (or
+another listed scenario key) to check a subset. The separate test split is not
+used to select or adjust these baselines.
 
 Limitations: a single validation split and bounded search do not establish
 general superiority. Some older saved results do not contain architecture or
@@ -418,7 +474,7 @@ callbacks stay outside serializable `DoctorState`.
 The initial execution scope is built, single-input/output, float32
 `Sequential` classification models made from built-in Dense and Dropout layers.
 Dense activations and initializers must be allowlisted built-ins. Compilation
-must use a supported built-in Adam or SGD optimizer, a supported
+must use a supported built-in Adam, SGD, RMSprop or AdamW optimizer, a supported
 cross-entropy loss, and at most one supported accuracy metric. An uncompiled
 model requires an explicit `CompilationSpec` with those settings and a fixed
 positive learning rate; a compiled model must use its own supported settings.
@@ -442,8 +498,15 @@ engine also checks the actual architecture, but does not open or verify a file.
 | `l2` | Put built-in L2 kernel regularization on every hidden Dense layer; leave the output and biases alone. Existing hidden kernel regularizers are rejected. | Copy compatible layer weights. |
 | `layer_width` | Resize exactly the selected hidden Dense layer using its actual `model.layers` index; rebuild downstream dimensions and retain the output width. | Initialize the candidate from scratch because weight shapes change. |
 | `early_stopping` | Return an independent `EarlyStopping` callback configuration; model architecture stays the same. | Copy compatible layer weights. |
+| `activation` | Change one hidden Dense activation. | Copy compatible layer weights. |
+| `initializer` | Change one hidden Dense kernel initializer. | Initialize the candidate from scratch. |
+| `l1` | Add L1 to a hidden Dense kernel, preserving existing L2. | Copy compatible layer weights. |
+| `optimizer` | Switch among Adam, SGD, RMSprop and AdamW, retaining the learning rate and using fresh defaults. | Copy compatible layer weights. |
+| `gradient_clipping` | Change norm clipping on the current optimizer. | Copy compatible layer weights. |
+| `momentum` | Change SGD momentum; requires SGD. | Copy compatible layer weights. |
+| `adam_beta` | Change Adam or AdamW beta parameters. | Copy compatible layer weights. |
 
-The proposal parameter limits remain those in the Task 12 description below. The
+The original proposal parameter limits remain described in the Task 12 section below. The
 updated inspection summary explicitly marks hidden Dense layers and their
 actual indices for a supported dense-only Sequential model, so a
 `layer_width` proposal can be checked against the real architecture. The
@@ -1299,7 +1362,7 @@ platform-specific GPU configuration is intentionally outside Task 1.
 
 ## Usage
 
-Usage instructions will be added as features are completed.
+Use the local application and CLI instructions at the beginning of this file.
 
 ## Security
 
@@ -1327,7 +1390,7 @@ so far. Candidates are freshly initialized and trained under the same split
 and budget; prior trained weights are not carried forward. If no candidate
 beats the baseline, the next candidate starts from the baseline configuration.
 The interface can maximize validation accuracy or minimize validation loss;
-L2 changes are not comparable under this engine's validation-loss objective.
+L1 and L2 changes are not comparable under this engine's validation-loss objective.
 Live run status is held in server memory. Completed or partially completed
 graph results are also saved under `artifacts/live_doctor_runs`; after restart,
 the UI can replay a saved summary by run ID without resuming training or

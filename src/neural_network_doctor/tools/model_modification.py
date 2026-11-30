@@ -15,8 +15,8 @@ import tensorflow as tf
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from neural_network_doctor.agents.modification import (
-    DropoutParameters, EarlyStoppingParameters, L2Parameters,
-    LayerWidthParameters, LearningRateParameters, ModificationKind,
+    ActivationParameters, AdamBetaParameters, DropoutParameters, EarlyStoppingParameters, InitializerParameters, L1Parameters, L2Parameters,
+    GradientClippingParameters, LayerWidthParameters, LearningRateParameters, ModificationKind, MomentumParameters, OptimizerParameters,
     ModificationValidationError,
     validate_modification_report,
 )
@@ -32,7 +32,8 @@ MAX_INPUT_FEATURES = 4096
 _LOSSES = frozenset({
     "binary_crossentropy", "categorical_crossentropy", "sparse_categorical_crossentropy",
 })
-_OPTIMIZERS = {"Adam": tf.keras.optimizers.Adam, "SGD": tf.keras.optimizers.SGD}
+_OPTIMIZERS = {"Adam": tf.keras.optimizers.Adam, "SGD": tf.keras.optimizers.SGD,
+               "RMSprop": tf.keras.optimizers.RMSprop, "AdamW": tf.keras.optimizers.AdamW}
 _INITIALIZERS = frozenset({
     tf.keras.initializers.GlorotUniform, tf.keras.initializers.GlorotNormal,
     tf.keras.initializers.HeNormal, tf.keras.initializers.HeUniform,
@@ -50,7 +51,7 @@ class CompilationSpec(BaseModel):
     """Explicit supported compile settings for an otherwise uncompiled model."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    optimizer: Literal["Adam", "SGD"]
+    optimizer: Literal["Adam", "SGD", "RMSprop", "AdamW"]
     loss: Literal[
         "binary_crossentropy", "categorical_crossentropy", "sparse_categorical_crossentropy"
     ]
@@ -117,12 +118,12 @@ def _copy_initializer(initializer: object) -> tf.keras.initializers.Initializer:
 def _copy_regularizer(regularizer: object) -> tf.keras.regularizers.Regularizer | None:
     if regularizer is None:
         return None
-    if type(regularizer) is not tf.keras.regularizers.L2:
+    if type(regularizer) not in (tf.keras.regularizers.L1, tf.keras.regularizers.L2, tf.keras.regularizers.L1L2):
         raise ModelModificationError("Unsupported kernel regularizer.")
-    factor = float(regularizer.l2)
-    if not math.isfinite(factor) or factor < 0:
-        raise ModelModificationError("Invalid existing L2 regularizer.")
-    return tf.keras.regularizers.L2(factor)
+    config = regularizer.get_config()
+    if not _primitive_config(config) or any(type(v) not in (int, float) or v < 0 for v in config.values()):
+        raise ModelModificationError("Invalid existing kernel regularizer.")
+    return type(regularizer).from_config(config)
 
 
 def _validate_layer(layer: tf.keras.layers.Layer) -> None:
@@ -154,16 +155,21 @@ def _validate_layer(layer: tf.keras.layers.Layer) -> None:
 def _clone_layer(
     layer: tf.keras.layers.Layer, *, units: int | None = None,
     dropout_rate: float | None = None, l2_factor: float | None = None,
+    activation: str | None = None, l1_factor: float | None = None,
+    initializer: str | None = None,
 ) -> tf.keras.layers.Layer:
     if type(layer) is tf.keras.layers.Dense:
         regularizer = (
             tf.keras.regularizers.L2(l2_factor) if l2_factor is not None
             else _copy_regularizer(layer.kernel_regularizer)
         )
+        if l1_factor is not None:
+            existing_l2 = float(getattr(regularizer, "l2", 0.0)) if regularizer is not None else 0.0
+            regularizer = tf.keras.regularizers.L1L2(l1=l1_factor, l2=existing_l2) if existing_l2 else tf.keras.regularizers.L1(l1_factor)
         return tf.keras.layers.Dense(
             units=units if units is not None else layer.units,
-            activation=layer.activation.__name__, use_bias=layer.use_bias,
-            kernel_initializer=_copy_initializer(layer.kernel_initializer),
+            activation=activation if activation is not None else layer.activation.__name__, use_bias=layer.use_bias,
+            kernel_initializer=tf.keras.initializers.get(initializer) if initializer is not None else _copy_initializer(layer.kernel_initializer),
             bias_initializer=_copy_initializer(layer.bias_initializer),
             kernel_regularizer=regularizer, name=layer.name,
             trainable=layer.trainable, dtype="float32",
@@ -358,8 +364,8 @@ def apply_model_modification(
 ) -> ModelModificationResult:
     """Revalidate one state proposal and create an independent real candidate.
 
-    Compatible weights are copied for every kind except width changes, where
-    the entire candidate starts fresh. The optimizer is always new and its
+    Compatible weights are copied except for width or initializer changes,
+    where the entire candidate starts fresh. The optimizer is always new and its
     training state is never copied. No callbacks are invoked here.
     """
     if type(state) is not DoctorState:
@@ -391,6 +397,16 @@ def apply_model_modification(
     dropout_index: int | None = None
     insert_after: int | None = None
     l2_indices: set[int] = set()
+    l1_index: int | None = None
+    l1_factor: float | None = None
+    activation_index: int | None = None
+    activation_name: str | None = None
+    initializer_index: int | None = None
+    initializer_name: str | None = None
+    optimizer_name: str | None = None
+    clipnorm: float | None = None
+    momentum: float | None = None
+    beta_parameters: dict[str, float] = {}
     callbacks: tuple[tf.keras.callbacks.Callback, ...] = ()
     category: Literal["architecture", "compilation", "training_callback"]
     description: str
@@ -401,6 +417,36 @@ def apply_model_modification(
             raise ModelModificationError("Requested learning rate is unchanged.")
         category = "compilation"
         description = f"Set independent {plan.optimizer_class.__name__} learning rate to {requested:g}."
+    elif kind == "optimizer":
+        optimizer_name = OptimizerParameters.model_validate(parameters).name
+        if optimizer_name == plan.optimizer_class.__name__:
+            raise ModelModificationError("Requested optimizer is unchanged.")
+        category = "compilation"
+        description = f"Changed optimizer from {plan.optimizer_class.__name__} to {optimizer_name}; preserved learning rate."
+    elif kind == "gradient_clipping":
+        clipnorm = GradientClippingParameters.model_validate(parameters).clipnorm
+        if plan.optimizer_config.get("clipvalue") is not None or plan.optimizer_config.get("global_clipnorm") is not None:
+            raise ModelModificationError("Existing incompatible clipping must be removed separately.")
+        if plan.optimizer_config.get("clipnorm") == clipnorm:
+            raise ModelModificationError("Requested clipping is unchanged.")
+        category = "compilation"
+        description = f"Set optimizer clipnorm to {clipnorm:g}; other optimizer settings preserved."
+    elif kind == "momentum":
+        momentum = MomentumParameters.model_validate(parameters).momentum
+        if plan.optimizer_class is not tf.keras.optimizers.SGD:
+            raise ModelModificationError("Momentum changes require SGD.")
+        if plan.optimizer_config.get("momentum") == momentum:
+            raise ModelModificationError("Requested momentum is unchanged.")
+        category = "compilation"
+        description = f"Set SGD momentum to {momentum:g}; other optimizer settings preserved."
+    elif kind == "adam_beta":
+        if plan.optimizer_class not in (tf.keras.optimizers.Adam, tf.keras.optimizers.AdamW):
+            raise ModelModificationError("Beta changes require Adam or AdamW.")
+        beta_parameters = AdamBetaParameters.model_validate(parameters).model_dump(exclude_none=True)
+        if all(plan.optimizer_config.get(key) == value for key, value in beta_parameters.items()):
+            raise ModelModificationError("Requested beta settings are unchanged.")
+        category = "compilation"
+        description = "Changed Adam beta settings; other optimizer settings preserved."
     elif kind == "dropout":
         if not hidden_dense:
             raise ModelModificationError("Dropout requires a hidden Dense layer.")
@@ -428,6 +474,16 @@ def apply_model_modification(
         l2_indices = set(hidden_dense)
         category = "architecture"
         description = "Applied L2 to hidden Dense kernels only; output and biases were preserved."
+    elif kind == "l1":
+        checked = L1Parameters.model_validate(parameters)
+        l1_index, l1_factor = checked.target_layer_index, checked.factor
+        if l1_index not in hidden_dense:
+            raise ModelModificationError("Target index is not a hidden Dense layer.")
+        existing = original_model.layers[l1_index].kernel_regularizer
+        if existing is not None and float(getattr(existing, "l1", 0.0)) > 0:
+            raise ModelModificationError("An existing L1 regularizer cannot be overwritten.")
+        category = "architecture"
+        description = f"Applied L1 to hidden Dense layer {l1_index}, preserving existing L2 if present."
     elif kind == "layer_width":
         checked = LayerWidthParameters.model_validate(parameters)
         width_index, width_units = checked.target_layer_index, checked.units
@@ -437,6 +493,24 @@ def apply_model_modification(
             raise ModelModificationError("Requested hidden layer width is unchanged.")
         category = "architecture"
         description = f"Resized hidden Dense layer index {width_index} to {width_units} units."
+    elif kind == "activation":
+        checked = ActivationParameters.model_validate(parameters)
+        activation_index, activation_name = checked.target_layer_index, checked.activation
+        if activation_index not in hidden_dense:
+            raise ModelModificationError("Target index is not a hidden Dense layer.")
+        if original_model.layers[activation_index].activation.__name__ == activation_name:
+            raise ModelModificationError("Requested activation is unchanged.")
+        category = "architecture"
+        description = f"Changed hidden Dense layer index {activation_index} activation to {activation_name}."
+    elif kind == "initializer":
+        checked = InitializerParameters.model_validate(parameters)
+        initializer_index, initializer_name = checked.target_layer_index, checked.initializer
+        if initializer_index not in hidden_dense:
+            raise ModelModificationError("Target index is not a hidden Dense layer.")
+        if type(original_model.layers[initializer_index].kernel_initializer) is type(tf.keras.initializers.get(initializer_name)):
+            raise ModelModificationError("Requested initializer is unchanged.")
+        category = "architecture"
+        description = f"Changed hidden Dense layer index {initializer_index} kernel initializer to {initializer_name}."
     elif kind == "early_stopping":
         checked = EarlyStoppingParameters.model_validate(parameters)
         if checked.monitor == "val_accuracy" and "accuracy" not in plan.metrics:
@@ -467,6 +541,9 @@ def apply_model_modification(
                 units=width_units if index == width_index else None,
                 dropout_rate=requested if index == dropout_index else None,
                 l2_factor=requested if index in l2_indices else None,
+                activation=activation_name if index == activation_index else None,
+                initializer=initializer_name if index == initializer_index else None,
+                l1_factor=l1_factor if index == l1_index else None,
             ))
             if index == insert_after:
                 cloned_layers.append(tf.keras.layers.Dropout(rate=requested, dtype="float32"))
@@ -474,7 +551,7 @@ def apply_model_modification(
             [tf.keras.Input(shape=(input_features,)), *cloned_layers],
             name=f"{original_model.name}_candidate",
         )
-        if kind == "layer_width":
+        if kind in ("layer_width", "initializer"):
             weight_policy: Literal["copied_compatible_weights", "fresh_initialization"] = "fresh_initialization"
         else:
             candidate.set_weights(original_weights)
@@ -482,7 +559,14 @@ def apply_model_modification(
         optimizer_config = dict(plan.optimizer_config)
         if kind == "learning_rate":
             optimizer_config["learning_rate"] = requested
-        optimizer = plan.optimizer_class.from_config(optimizer_config)
+        if kind == "gradient_clipping":
+            optimizer_config["clipnorm"] = clipnorm
+        if kind == "momentum":
+            optimizer_config["momentum"] = momentum
+        if kind == "adam_beta":
+            optimizer_config.update(beta_parameters)
+        optimizer = (_OPTIMIZERS[optimizer_name](learning_rate=optimizer_config["learning_rate"])
+                     if optimizer_name else plan.optimizer_class.from_config(optimizer_config))
         candidate.compile(
             optimizer=optimizer, loss=plan.loss, metrics=list(plan.metrics),
             run_eagerly=False, steps_per_execution=1, jit_compile=False,
@@ -516,6 +600,12 @@ def apply_model_modification(
         raise ModelModificationError("Candidate learning rate did not match the proposal.")
     if kind == "layer_width" and candidate.layers[width_index].units != width_units:
         raise ModelModificationError("Candidate layer width did not match the proposal.")
+    if kind == "activation" and candidate.layers[activation_index].activation.__name__ != activation_name:
+        raise ModelModificationError("Candidate activation did not match the proposal.")
+    if kind == "initializer" and type(candidate.layers[initializer_index].kernel_initializer) is not type(tf.keras.initializers.get(initializer_name)):
+        raise ModelModificationError("Candidate initializer did not match the proposal.")
+    if kind == "l1" and not _same_learning_rate(float(candidate.layers[l1_index].kernel_regularizer.l1), l1_factor):
+        raise ModelModificationError("Candidate L1 regularizer did not match the proposal.")
     if kind == "l2" and any(
         type(candidate.layers[index].kernel_regularizer) is not tf.keras.regularizers.L2
         or not _same_learning_rate(candidate.layers[index].kernel_regularizer.l2, requested)
@@ -530,10 +620,11 @@ def apply_model_modification(
             raise ModelModificationError("Candidate Dropout did not match the proposal.")
 
     settings = CompilationSettings(
-        optimizer=plan.optimizer_class.__name__, loss=plan.loss, metrics=plan.metrics,
+        optimizer=type(candidate.optimizer).__name__, loss=plan.loss, metrics=plan.metrics,
         learning_rate=float(candidate.optimizer.learning_rate.numpy()), source=plan.source,
     )
-    policy = (
+    policy = ("Switched optimizer with a fresh state and preserved loss, metrics, and learning rate."
+        if kind == "optimizer" else
         "Compiled from explicit settings; independent optimizer with fresh state."
         if plan.source == "explicit_specification" else
         "Preserved supported loss, metrics, and optimizer algorithm; independent optimizer with fresh state."

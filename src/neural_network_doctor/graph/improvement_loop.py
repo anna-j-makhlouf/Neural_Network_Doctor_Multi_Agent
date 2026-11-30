@@ -189,6 +189,8 @@ def _attempt_node(runtime: _Runtime):
                     measured = measured.with_updates(
                         best_architecture_summary=context.outcome.candidate.architecture_summary,
                         best_learning_rate=context.outcome.candidate.compilation.learning_rate,
+                        best_optimizer=context.outcome.candidate.compilation.optimizer,
+                        best_optimizer_config=context.outcome.candidate.model.optimizer.get_config(),
                     )
                 runtime.attempts.append(LoopAttempt(
                     experiment_number=measured.current_experiment,
@@ -228,6 +230,8 @@ def _attempt_node(runtime: _Runtime):
                 measured = measured.with_updates(
                     best_architecture_summary=session.outcome.candidate.architecture_summary,
                     best_learning_rate=session.outcome.candidate.compilation.learning_rate,
+                    best_optimizer=session.outcome.candidate.compilation.optimizer,
+                    best_optimizer_config=session.outcome.candidate.model.optimizer.get_config(),
                 )
             runtime.attempts.append(LoopAttempt(
                 experiment_number=measured.current_experiment,

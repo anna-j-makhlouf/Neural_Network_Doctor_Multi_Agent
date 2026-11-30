@@ -321,3 +321,57 @@ errors were recorded. The digits preset deliberately starts with a weak
 learning rate, so this result does not establish general superiority. Run ID:
 `2fd2c01155294f75937e86bc789ea3ad`.
 
+# Final development continuation (partial)
+
+On branch `final-enhancements`, hidden-Dense activation and initializer
+modifications and hidden-Dense L1 regularization were added to the existing
+proposal and execution path. Local checks trained, saved, reloaded and
+reconstructed candidates. L1 preserves an existing L2 penalty and, like L2,
+is not used for an incomparable validation-loss objective. Inheritance via a
+loaded model was checked; a multi-iteration live run exercising these new
+operations remains unverified.
+
+One live digits investigation on 2026-11-30 used six Gemini calls, one
+candidate, and two training epochs. Validation accuracy was 0.14930555 at
+baseline and 0.5625 for the selected candidate; held-out test accuracy was
+0.55277777. The candidate changed learning rate, not a new operation. The run
+recorded 11 in-memory checkpoints and actual system, human, tool-call and tool
+response message previews. Structured outputs were recorded as parsed results;
+ordinary raw provider messages were unavailable. Run ID: `c0e54830112601`.
+
+Optimizer switching (Adam, SGD, RMSprop and AdamW), norm clipping, SGD momentum
+and Adam/AdamW beta settings were subsequently added. New artifacts record the
+optimizer configuration; best-model reconstruction reads the saved built-in
+configuration, with a compatibility path for older artifacts. Local real-training,
+save/load and subsequent-candidate checks cover these operations; live Gemini
+selection of each remains unverified. The planner receives the current recorded
+best optimizer and its settings. AdamW weight decay is an optimizer setting,
+distinct from an L2 kernel penalty.
+
+The expanded local knowledge collection now contains 53 documents. Using the
+same 15 phrase-labelled queries and local embeddings, the recorded comparison
+returned 8/15 scenario hits for the original corpus and 15/15 for the expanded
+corpus. Phrase labels are approximate and do not prove improved reasoning.
+
+On the subsequent optimizer implementation, the full automated suite reported
+914 passed. Five focused continuation cases also passed, covering four recorded
+optimizer settings and a legacy artifact without optimizer-configuration
+metadata. Afterward one high-learning-rate digits investigation used six Gemini
+calls and one candidate. Baseline validation accuracy was 0.76736, candidate
+validation accuracy was 0.91319, and held-out test accuracy was 0.91111. The
+agent selected early stopping; no new optimizer operation was selected, so the
+new operations were not live verified by this run. Run ID: `c0e54830112602`.
+The course requirements have not been fully verified against the official
+guidelines, which were not found locally. A report PDF, video, team contributions,
+and the user's submission actions remain outstanding.
+
+Six digits starting configurations are available and were trained locally for
+five epochs with seed 42. The original low-rate baseline reached 0.1458
+validation accuracy; the narrow model 0.1076; high dropout 0.6597; and the
+standard-rate model 0.8819. After a configuration adjustment, the high-rate
+case reached 0.7674 and validation loss rose from 0.225 to 0.851 in its final
+epoch. The smaller-development-set case reached 0.4000 validation accuracy
+versus 0.7250 final training accuracy on a very small validation split. These
+are observations, not proof of causes or generalization. Actual histories are
+saved under `artifacts/preset_checks/`.
+

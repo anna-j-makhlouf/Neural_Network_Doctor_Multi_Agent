@@ -17,13 +17,16 @@ from uuid import uuid4
 
 import numpy as np
 import tensorflow as tf
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from pydantic import BaseModel
 from langgraph.checkpoint.memory import InMemorySaver
 from sklearn.datasets import load_digits
 from sklearn.model_selection import train_test_split
 
 from neural_network_doctor.graph.improvement_loop import invoke_improvement_loop
 from neural_network_doctor.graph.experiments import blocking_errors
+from neural_network_doctor.graph.message_inspection import _preview
+from neural_network_doctor.graph.memory import thread_config
 from neural_network_doctor.graph.state import DoctorState, OptimizationObjective
 from neural_network_doctor.rag.embeddings import (
     DEFAULT_EMBEDDING_MODEL,
@@ -44,11 +47,36 @@ MAX_GEMINI_INVOCATIONS = 6
 class InvocationMeter:
     """Count and cap direct model invocations across all agent factories."""
 
-    def __init__(self, limit: int):
+    def __init__(self, limit: int, *, inspect_execution: bool = False):
         self.limit = limit
         self.count = 0
         self.roles: list[str] = []
         self.failures: list[str] = []
+        self.inspect_execution = inspect_execution
+        self.messages: list[dict] = []
+        self.attempts_used = 0
+
+    def record(self, role: str, direction: str, value: object, *, iteration: int | str | None = None) -> None:
+        if not self.inspect_execution:
+            return
+        values = value if isinstance(value, (list, tuple)) else [value]
+        for item in values:
+            if isinstance(item, BaseMessage):
+                content, _, truncated = _preview(item.content, 4000)
+                record = {"agent": role, "direction": direction, "type": type(item).__name__,
+                          "id": item.id, "content": content, "truncated": truncated}
+                if isinstance(item, AIMessage):
+                    record["tool_calls"] = _preview(item.tool_calls, 4000)[0]
+                if isinstance(item, ToolMessage):
+                    record.update(tool_name=item.name, tool_call_id=item.tool_call_id)
+            elif isinstance(item, BaseModel):
+                record = {"agent": role, "direction": direction, "type": "parsed structured output",
+                          "schema": type(item).__name__, "content": _preview(item.model_dump(mode="json"), 4000)[0],
+                          "raw_message": "unavailable from existing structured-output interface"}
+            else:
+                continue
+            record["iteration"] = iteration if iteration is not None else (self.attempts_used if role == "evaluation" else self.attempts_used + 1)
+            self.messages.append(record)
 
     def invoke(self, runnable, role: str, *args, **kwargs):
         if self.count >= self.limit:
@@ -56,7 +84,11 @@ class InvocationMeter:
         self.count += 1
         self.roles.append(role)
         try:
-            return runnable.invoke(*args, **kwargs)
+            if args:
+                self.record(role, "input", args[0])
+            result = runnable.invoke(*args, **kwargs)
+            self.record(role, "output", result)
+            return result
         except Exception as error:
             self.failures.append(f"{role}: {type(error).__name__}")
             raise
@@ -117,19 +149,29 @@ def digits_split_indices(labels: np.ndarray, seed: int) -> tuple[np.ndarray, np.
     return development, held_out
 
 
-def make_source_model(seed: int = SEED) -> tf.keras.Sequential:
+PRESETS = ("slow", "unstable", "narrow", "regularized", "overfit", "healthy")
+
+
+def make_source_model(seed: int = SEED, preset: str = "slow") -> tf.keras.Sequential:
+    configurations = {
+        "slow": (32, 16, 0.00001, 0.0),
+        "unstable": (32, 16, 0.09, 0.0),
+        "narrow": (4, 4, 0.001, 0.0),
+        "regularized": (32, 16, 0.001, 0.65),
+        "overfit": (256, 128, 0.001, 0.0),
+        "healthy": (32, 16, 0.001, 0.0),
+    }
+    if preset not in configurations:
+        raise ValueError("Unknown digits preset")
+    first, second, rate, dropout = configurations[preset]
     tf.keras.utils.set_random_seed(seed)
-    model = tf.keras.Sequential(
-        [
-            tf.keras.Input(shape=(64,), dtype="float32"),
-            tf.keras.layers.Dense(32, activation="relu"),
-            tf.keras.layers.Dense(16, activation="relu"),
-            tf.keras.layers.Dense(10, activation="softmax"),
-        ],
-        name="digits_live_doctor_source",
-    )
+    layers = [tf.keras.Input(shape=(64,), dtype="float32"), tf.keras.layers.Dense(first, activation="relu")]
+    if dropout:
+        layers.append(tf.keras.layers.Dropout(dropout))
+    layers.extend([tf.keras.layers.Dense(second, activation="relu"), tf.keras.layers.Dense(10, activation="softmax")])
+    model = tf.keras.Sequential(layers, name="digits_live_doctor_source")
     model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.00001),
+        optimizer=tf.keras.optimizers.Adam(learning_rate=rate),
         loss="sparse_categorical_crossentropy",
         metrics=["accuracy"],
     )
@@ -145,10 +187,12 @@ def main() -> int:
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--max-experiments", type=int, choices=(1, 2, 3), default=1)
+    parser.add_argument("--preset", choices=PRESETS, default="slow", help="Digits model configuration; ignored for uploaded models.")
     parser.add_argument("--objective", choices=("validation_accuracy", "validation_loss"), default="validation_accuracy")
     parser.add_argument("--run-id", help="Unique lowercase hexadecimal run identifier")
     parser.add_argument("--model-file", type=Path, help="Supported .keras template")
     parser.add_argument("--dataset-file", type=Path, help="NPZ with numeric x and integer y")
+    parser.add_argument("--inspect-execution", action="store_true", help="Save redacted message previews and checkpoint history; contains investigation context.")
     args = parser.parse_args()
     if not 0 <= args.seed <= 2**31 - 1 or not 1 <= args.epochs <= 20 or not 1 <= args.batch_size <= 256:
         parser.error("seed must be nonnegative, epochs 1–20, and batch size 1–256")
@@ -201,7 +245,7 @@ def main() -> int:
         digits = load_digits()
         features = digits.data.astype("float32") / 16.0
         labels = digits.target.astype("int64")
-        source = make_source_model(args.seed)
+        source = make_source_model(args.seed, args.preset)
         dataset_ref = "sklearn-digits-v1"
         dataset_summary = ("scikit-learn digits, 10 handwritten-digit classes, 64 numerical features; "
                            "pixel intensities are divided by 16 to scale them to [0, 1]; "
@@ -211,6 +255,9 @@ def main() -> int:
     except ValueError:
         print("Input error: each class needs enough examples for a stratified test split.")
         return 2
+    if args.model_file is None and args.preset == "overfit":
+        dev_indices, _ = train_test_split(dev_indices, train_size=100, random_state=args.seed,
+                                          stratify=labels[dev_indices])
     x_dev, x_test = features[dev_indices], features[test_indices]
     y_dev, y_test = labels[dev_indices], labels[test_indices]
     try:
@@ -245,13 +292,19 @@ def main() -> int:
         shuffle=False,
         deterministic=False,
     )
-    meter = InvocationMeter(invocation_limit)
+    meter = InvocationMeter(invocation_limit, inspect_execution=args.inspect_execution)
 
     def client(role: str):
         return MeteredClient(create_gemini_client(gemini_config), meter, role)
 
     print("Starting LIVE Diagnosis → Research/tool → Modification → Experiment/tool → Evaluation")
     print(f"No mocked agent decisions. At most {args.max_experiments} candidates. This test uses Gemini API quota.")
+    def report_event(event: str) -> None:
+        match = re.search(r"attempts used: (\d+)", event)
+        if match:
+            meter.attempts_used = int(match.group(1))
+        print(f"Event: {event}", flush=True)
+
     outcome = invoke_improvement_loop(
         initial,
         source_model=source,
@@ -267,10 +320,43 @@ def main() -> int:
         evaluation_client_factory=lambda: client("evaluation"),
         research_retriever=retriever,
         research_tool_calling=True,
-        on_event=lambda event: print(f"Event: {event}", flush=True),
+        on_event=report_event,
         checkpointer=InMemorySaver(), thread_id=output_dir.name,
     )
     state = outcome.state
+    if args.inspect_execution:
+        for message in state.messages:
+            if isinstance(message, ToolMessage) and message.name == "run_verified_experiment":
+                try:
+                    number = json.loads(message.content).get("experiment_number")
+                except (TypeError, ValueError, AttributeError):
+                    number = None
+                meter.record("experiment-tool-selection", "tool response", message,
+                             iteration=number if type(number) is int else "unavailable")
+    checkpoint_history = []
+    if args.inspect_execution and outcome.checkpoint_graph is not None:
+        try:
+            for snapshot in reversed(list(outcome.checkpoint_graph.get_state_history(thread_config(outcome.thread_id)))):
+                values = snapshot.values
+                if not isinstance(values, dict):
+                    continue
+                checkpoint_history.append({
+                    "stage": values.get("stage"),
+                    "diagnosis_count": len(values.get("diagnosis_findings") or []),
+                    "research_count": len(values.get("research_evidence") or []),
+                    "proposal_count": len(values.get("proposed_modifications") or []),
+                    "attempted_count": len(values.get("attempted_modifications") or []),
+                    "experiment_count": values.get("current_experiment", 0),
+                    "completed_experiments": len(values.get("experiment_history") or []),
+                    "remaining_budget": max(0, values.get("max_experiments", 0) - values.get("current_experiment", 0)),
+                    "best_model_ref": values.get("best_model_ref"),
+                    "best_score": values.get("best_validation_score"),
+                    "routing_decision": values.get("routing_decision"),
+                    "routing_reason": values.get("routing_reason"),
+                })
+        except Exception:
+            print("Checkpoint history inspection was unavailable.")
+        print(f"Recorded {len(meter.messages)} message previews and {len(checkpoint_history)} in-memory checkpoints.")
     final_test_metrics = None
     if state.best_model_ref and Path(state.best_model_ref).is_file():
         try:
@@ -325,7 +411,8 @@ def main() -> int:
         "run_id": output_dir.name,
         "workflow_completed": workflow_completed,
         "configuration": {"seed": args.seed, "epochs": args.epochs, "batch_size": args.batch_size,
-                          "max_experiments": args.max_experiments, "max_invocations": invocation_limit},
+                          "max_experiments": args.max_experiments, "max_invocations": invocation_limit,
+                          "preset": args.preset if args.model_file is None else None},
         "baseline_accuracy": getattr(state.baseline_metrics, "validation_accuracy", None),
         "baseline_learning_rate": state.baseline_learning_rate,
         "dataset_ref": state.dataset_ref,
@@ -334,6 +421,8 @@ def main() -> int:
         "baseline_score": getattr(state.baseline_metrics, objective.metric_name, None),
         "diagnoses": [item.model_dump(mode="json") for item in state.diagnosis_findings],
         "agent_history": outcome.agent_history,
+        "inspected_messages": meter.messages,
+        "checkpoint_history": checkpoint_history,
         "research": [item.model_dump(mode="json") for item in state.research_evidence],
         "proposals": [item.model_dump(mode="json") for item in state.proposed_modifications],
         "experiments": [item.model_dump(mode="json") for item in state.experiment_history],

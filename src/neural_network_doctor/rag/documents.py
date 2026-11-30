@@ -134,6 +134,9 @@ def expanded_documents() -> tuple[KnowledgeDocument, ...]:
     source_titles = {
         "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit": "TensorFlow: Overfit and underfit",
         "https://keras.io/api/optimizers/": "Keras: Optimizers",
+        "https://keras.io/api/optimizers/adamw/": "Keras: AdamW",
+        "https://keras.io/api/optimizers/rmsprop/": "Keras: RMSprop",
+        "https://keras.io/api/optimizers/adam/": "Keras: Adam",
         "https://keras.io/api/layers/core_layers/dense/": "Keras: Dense layer",
         "https://keras.io/api/layers/initializers/": "Keras: Layer weight initializers",
         "https://scikit-learn.org/stable/common_pitfalls.html": "scikit-learn: Common pitfalls and recommended practices",

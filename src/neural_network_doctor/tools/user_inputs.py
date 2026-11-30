@@ -30,7 +30,8 @@ _INITIALIZERS = {name: getattr(tf.keras.initializers, name) for name in (
     "LecunUniform", "Zeros", "Ones", "RandomNormal", "RandomUniform",
 )}
 _ACTIVATIONS = {"linear", "relu", "sigmoid", "softmax", "tanh", "elu", "selu", "softplus", "softsign"}
-_OPTIMIZERS = {"Adam": tf.keras.optimizers.Adam, "SGD": tf.keras.optimizers.SGD}
+_OPTIMIZERS = {"Adam": tf.keras.optimizers.Adam, "SGD": tf.keras.optimizers.SGD,
+               "RMSprop": tf.keras.optimizers.RMSprop, "AdamW": tf.keras.optimizers.AdamW}
 
 
 def _bounded_archive(path: Path) -> zipfile.ZipFile:
@@ -150,7 +151,7 @@ def load_model_template(path: Path) -> tf.keras.Sequential:
                 or optimizer.get("registered_name") is not None or not isinstance(optimizer_config, dict)
                 or any(not (value is None or type(value) in (int, float, bool, str))
                        or (type(value) is float and not math.isfinite(value)) for value in optimizer_config.values())):
-            raise InputError("Only fixed-configuration Adam or SGD optimizers are supported.")
+            raise InputError("Only supported fixed-configuration built-in optimizers are accepted.")
         rate = optimizer_config.get("learning_rate")
         if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
             raise InputError("Optimizer learning rate must be a finite positive number.")

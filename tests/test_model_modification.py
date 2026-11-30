@@ -50,7 +50,12 @@ _PARAMETERS: dict[str, dict[str, object]] = {
     "learning_rate": {"value": 0.002},
     "dropout": {"rate": 0.3},
     "l2": {"factor": 0.004},
+    "l1": {"target_layer_index": 0, "factor": 0.003},
     "layer_width": {"target_layer_index": 0, "units": 8},
+    "activation": {"target_layer_index": 0, "activation": "tanh"},
+    "initializer": {"target_layer_index": 0, "initializer": "he_normal"},
+    "optimizer": {"name": "SGD"},
+    "gradient_clipping": {"clipnorm": 1.0},
     "early_stopping": {
         "monitor": "val_loss", "patience": 3, "restore_best_weights": True,
     },
@@ -59,7 +64,14 @@ _RECOMMENDATIONS = {
     "learning_rate": "Consider testing a different learning rate.",
     "dropout": "Consider testing dropout for regularization.",
     "l2": "Consider testing L2 regularization.",
+    "l1": "Consider testing L1 regularization.",
     "layer_width": "Consider testing layer width in a hidden Dense layer.",
+    "activation": "Consider testing an alternative hidden-layer activation.",
+    "initializer": "Consider testing an alternative kernel initializer.",
+    "optimizer": "Consider testing another optimizer.",
+    "gradient_clipping": "Consider testing norm clipping.",
+    "momentum": "Consider testing SGD momentum.",
+    "adam_beta": "Consider testing Adam beta settings.",
     "early_stopping": "Consider testing early stopping on validation loss.",
 }
 
@@ -164,6 +176,132 @@ def test_candidate_optimizer_starts_without_original_training_state(
     assert int(model.optimizer.iterations.numpy()) == 5
     assert int(result.model.optimizer.iterations.numpy()) == 0
     assert result.model.optimizer is not model.optimizer
+
+
+@pytest.mark.parametrize("name", ["SGD", "RMSprop", "AdamW", "Adam"])
+def test_optimizer_switch_preserves_learning_rate_and_save_load(model: tf.keras.Sequential, tmp_path, name: str) -> None:
+    if name == "Adam":
+        model.compile(optimizer=tf.keras.optimizers.SGD(0.01), loss="binary_crossentropy", metrics=["accuracy"])
+    proposal = _proposal("optimizer", {"name": name})
+    result = apply_model_modification(model, proposal, state=_state(model, proposal))
+    assert type(result.model.optimizer).__name__ == name
+    assert float(result.model.optimizer.learning_rate.numpy()) == pytest.approx(0.01)
+    assert type(model.optimizer).__name__ == ("SGD" if name == "Adam" else "Adam")
+    result.model.fit(np.zeros((8, 4), dtype="float32"), np.zeros((8, 1), dtype="float32"), epochs=1, verbose=0)
+    path = tmp_path / f"{name}.keras"
+    result.model.save(path)
+    loaded = tf.keras.models.load_model(path, safe_mode=True)
+    assert type(loaded.optimizer).__name__ == name
+
+
+def test_gradient_clipping_trains_and_survives_another_candidate(model: tf.keras.Sequential, tmp_path) -> None:
+    proposal = _proposal("gradient_clipping")
+    result = apply_model_modification(model, proposal, state=_state(model, proposal))
+    assert result.model.optimizer.clipnorm == pytest.approx(1.0)
+    assert type(result.model.optimizer) is type(model.optimizer)
+    result.model.fit(np.zeros((8, 4), dtype="float32"), np.zeros((8, 1), dtype="float32"), epochs=1, verbose=0)
+    path = tmp_path / "clipped.keras"
+    result.model.save(path)
+    loaded = tf.keras.models.load_model(path, safe_mode=True)
+    next_proposal = _proposal("learning_rate")
+    next_model = apply_model_modification(loaded, next_proposal, state=_state(loaded, next_proposal)).model
+    assert next_model.optimizer.clipnorm == pytest.approx(1.0)
+
+
+def test_sgd_momentum_trains_and_survives_another_candidate(model: tf.keras.Sequential, tmp_path) -> None:
+    model.compile(optimizer=tf.keras.optimizers.SGD(0.01), loss="binary_crossentropy", metrics=["accuracy"])
+    proposal = _proposal("momentum", {"momentum": 0.8})
+    result = apply_model_modification(model, proposal, state=_state(model, proposal))
+    assert result.model.optimizer.momentum == pytest.approx(0.8)
+    result.model.fit(np.zeros((8, 4), dtype="float32"), np.zeros((8, 1), dtype="float32"), epochs=1, verbose=0)
+    path = tmp_path / "momentum.keras"
+    result.model.save(path)
+    loaded = tf.keras.models.load_model(path, safe_mode=True)
+    next_proposal = _proposal("learning_rate")
+    next_model = apply_model_modification(loaded, next_proposal, state=_state(loaded, next_proposal)).model
+    assert next_model.optimizer.momentum == pytest.approx(0.8)
+    model.compile(optimizer=tf.keras.optimizers.Adam(0.01), loss="binary_crossentropy", metrics=["accuracy"])
+    with pytest.raises(ModelModificationError, match="require SGD"):
+        apply_model_modification(model, proposal, state=_state(model, proposal))
+
+
+@pytest.mark.parametrize("optimizer_class", [tf.keras.optimizers.Adam, tf.keras.optimizers.AdamW])
+def test_adam_beta_trains_and_survives_another_candidate(model: tf.keras.Sequential, tmp_path, optimizer_class) -> None:
+    model.compile(optimizer=optimizer_class(0.01), loss="binary_crossentropy", metrics=["accuracy"])
+    proposal = _proposal("adam_beta", {"beta_1": 0.8})
+    result = apply_model_modification(model, proposal, state=_state(model, proposal))
+    assert result.model.optimizer.beta_1 == pytest.approx(0.8)
+    assert result.model.optimizer.beta_2 == pytest.approx(model.optimizer.beta_2)
+    result.model.fit(np.zeros((8, 4), dtype="float32"), np.zeros((8, 1), dtype="float32"), epochs=1, verbose=0)
+    path = tmp_path / "beta.keras"
+    result.model.save(path)
+    loaded = tf.keras.models.load_model(path, safe_mode=True)
+    next_proposal = _proposal("learning_rate")
+    next_model = apply_model_modification(loaded, next_proposal, state=_state(loaded, next_proposal)).model
+    assert next_model.optimizer.beta_1 == pytest.approx(0.8)
+    model.compile(optimizer=tf.keras.optimizers.SGD(0.01), loss="binary_crossentropy", metrics=["accuracy"])
+    with pytest.raises(ModelModificationError, match="require Adam"):
+        apply_model_modification(model, proposal, state=_state(model, proposal))
+
+
+def test_activation_trains_saves_loads_and_is_inherited(model: tf.keras.Sequential, tmp_path) -> None:
+    proposal = _proposal("activation")
+    result = apply_model_modification(model, proposal, state=_state(model, proposal))
+    assert result.model.layers[0].activation.__name__ == "tanh"
+    assert model.layers[0].activation.__name__ == "relu"
+    assert result.model.layers[-1].activation.__name__ == "sigmoid"
+    x = np.zeros((8, 4), dtype="float32")
+    y = np.zeros((8, 1), dtype="float32")
+    result.model.fit(x, y, epochs=1, batch_size=4, verbose=0)
+    path = tmp_path / "candidate.keras"
+    result.model.save(path)
+    loaded = tf.keras.models.load_model(path, safe_mode=True)
+    assert loaded.layers[0].activation.__name__ == "tanh"
+    next_proposal = _proposal("learning_rate")
+    next_model = apply_model_modification(loaded, next_proposal, state=_state(loaded, next_proposal)).model
+    assert next_model.layers[0].activation.__name__ == "tanh"
+
+
+def test_activation_cannot_change_output_layer(model: tf.keras.Sequential) -> None:
+    proposal = _proposal("activation", {"target_layer_index": 2, "activation": "tanh"})
+    with pytest.raises(ModelModificationError, match="hidden Dense"):
+        apply_model_modification(model, proposal, state=_state(model, proposal))
+
+
+def test_initializer_trains_saves_and_is_inherited(model: tf.keras.Sequential, tmp_path) -> None:
+    proposal = _proposal("initializer")
+    result = apply_model_modification(model, proposal, state=_state(model, proposal))
+    assert isinstance(result.model.layers[0].kernel_initializer, tf.keras.initializers.HeNormal)
+    assert isinstance(model.layers[0].kernel_initializer, tf.keras.initializers.GlorotUniform)
+    assert result.weight_policy == "fresh_initialization"
+    x = np.zeros((8, 4), dtype="float32")
+    y = np.zeros((8, 1), dtype="float32")
+    result.model.fit(x, y, epochs=1, batch_size=4, verbose=0)
+    path = tmp_path / "initializer.keras"
+    result.model.save(path)
+    loaded = tf.keras.models.load_model(path, safe_mode=True)
+    assert isinstance(loaded.layers[0].kernel_initializer, tf.keras.initializers.HeNormal)
+    next_proposal = _proposal("learning_rate")
+    next_model = apply_model_modification(loaded, next_proposal, state=_state(loaded, next_proposal)).model
+    assert isinstance(next_model.layers[0].kernel_initializer, tf.keras.initializers.HeNormal)
+
+
+def test_l1_preserves_existing_l2_and_survives_save_load(model: tf.keras.Sequential, tmp_path) -> None:
+    l2_proposal = _proposal("l2")
+    parent = apply_model_modification(model, l2_proposal, state=_state(model, l2_proposal)).model
+    l1_proposal = _proposal("l1")
+    candidate = apply_model_modification(parent, l1_proposal, state=_state(parent, l1_proposal)).model
+    regularizer = candidate.layers[0].kernel_regularizer
+    assert regularizer.l1 == pytest.approx(0.003)
+    assert regularizer.l2 == pytest.approx(0.004)
+    candidate.fit(np.zeros((8, 4), dtype="float32"), np.zeros((8, 1), dtype="float32"), epochs=1, verbose=0)
+    path = tmp_path / "regularized.keras"
+    candidate.save(path)
+    loaded = tf.keras.models.load_model(path, safe_mode=True)
+    next_proposal = _proposal("learning_rate")
+    inherited = apply_model_modification(loaded, next_proposal, state=_state(loaded, next_proposal)).model
+    assert inherited.layers[0].kernel_regularizer.l1 == pytest.approx(0.003)
+    assert inherited.layers[0].kernel_regularizer.l2 == pytest.approx(0.004)
 
 
 def test_dropout_changes_candidate_rate_without_new_parameters(model: tf.keras.Sequential) -> None:

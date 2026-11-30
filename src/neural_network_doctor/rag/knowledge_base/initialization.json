@@ -4,27 +4,27 @@
     "title": "glorot initialization (original technical synthesis)",
     "source_reference": "https://keras.io/api/layers/initializers/",
     "topic": "initialization",
-    "text": "Glorot initialization uses layer fan-in and fan-out when scaling initial weights. If learning fails early, initialization is one possibility alongside learning rate and input scaling; replacing the initializer requires manual intervention."
+    "text": "Glorot initialization uses layer fan-in and fan-out when scaling initial weights. If learning fails early, initialization is one possibility alongside learning rate and input scaling. Test a supported hidden-layer initializer as one controlled change; candidates start from scratch."
   },
   {
     "document_id": "kb_he_initialization",
     "title": "he initialization (original technical synthesis)",
     "source_reference": "https://keras.io/api/layers/initializers/",
     "topic": "initialization",
-    "text": "He initialization scales initial values using fan-in and is commonly associated with ReLU networks. It does not guarantee stable training; inspect model configuration and avoid claiming a gradient problem without gradient measurements."
+    "text": "He initialization scales initial values using fan-in and is commonly associated with ReLU networks. A hidden-layer He initializer can be tested as one controlled change. It does not guarantee stable training; avoid claiming a gradient problem without gradient measurements."
   },
   {
     "document_id": "kb_gradient_health",
     "title": "gradient health (original technical synthesis)",
     "source_reference": "https://keras.io/api/layers/initializers/",
     "topic": "initialization",
-    "text": "Vanishing, exploding, or saturated gradients can impair learning, but loss curves alone do not measure gradients. Check optimizer settings and input scale; gradient inspection and initialization changes are advisory in the current toolset."
+    "text": "Vanishing, exploding, or saturated gradients can impair learning, but loss curves alone do not measure gradients. Check optimizer settings and input scale. A controlled norm-clipping experiment is supported; do not describe exploding gradients as measured without actual gradient observations."
   },
   {
     "document_id": "kb_dead_relu",
     "title": "dead relu (original technical synthesis)",
     "source_reference": "https://keras.io/api/layers/initializers/",
     "topic": "initialization",
-    "text": "Inactive ReLU units are a possible explanation for poor representation, not a conclusion that follows from low accuracy. Confirm with activation measurements before asserting it; activation or initializer changes are manual."
+    "text": "Inactive ReLU units are a possible explanation for poor representation, not a conclusion that follows from low accuracy. Confirm with activation measurements before asserting it. Hidden-layer activation and initializer changes can be tested as separate controlled experiments."
   }
 ]

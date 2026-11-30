@@ -39,6 +39,6 @@
     "title": "l1 advisory (original technical synthesis)",
     "source_reference": "https://www.tensorflow.org/tutorials/keras/overfit_and_underfit",
     "topic": "regularization",
-    "text": "L1 penalizes absolute weight magnitudes, while L2 penalizes squared magnitudes. L1 is advisory here, not an available automatic modification; current loss and accuracy alone cannot establish that a particular penalty will help."
+    "text": "L1 penalizes absolute weight magnitudes, while L2 penalizes squared magnitudes. Test L1 on a hidden Dense layer while preserving existing L2; current loss and accuracy alone cannot establish that either penalty will help. A changed regularization penalty makes total validation-loss comparisons unsuitable."
   }
 ]

@@ -90,8 +90,9 @@ quotations. Do not modify or train a model. If sources conflict or are weak,
 preserve that limitation. Return at most three concise recommendations and a
 summary. Consider alternative explanations and previous outcomes when available.
 Distinguish observations from hypotheses and identify advisory suggestions that
-cannot be executed: only learning rate, dropout, L2, hidden-layer width and
-early stopping are supported modifications. An empty list is appropriate when
+cannot be executed: supported modifications include learning rate, dropout, L1,
+L2, hidden-layer width, activation, initializer, optimizer, norm clipping, SGD
+momentum, Adam beta parameters and early stopping. An empty list is appropriate when
 excerpts are not relevant."""
 
 

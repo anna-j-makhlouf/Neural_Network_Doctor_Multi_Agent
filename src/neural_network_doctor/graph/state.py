@@ -71,7 +71,7 @@ class ResearchEvidence(_StateRecord):
 class ModificationProposal(_StateRecord):
     """A supported experimental change; Task 6 validates kind-specific parameters."""
 
-    kind: Literal["learning_rate", "dropout", "l2", "layer_width", "early_stopping"]
+    kind: Literal["learning_rate", "dropout", "l2", "layer_width", "early_stopping", "activation", "initializer", "l1", "optimizer", "gradient_clipping", "momentum", "adam_beta"]
     parameters: dict[NonEmptyStr, StrictBool | StrictInt | FiniteFloat | StrictStr] = Field(
         default_factory=dict
     )
@@ -165,9 +165,13 @@ class DoctorState(_StateRecord):
 
     baseline_metrics: StandardMetrics | None = None
     baseline_learning_rate: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    baseline_optimizer: NonEmptyStr | None = None
+    baseline_optimizer_config: dict[str, StrictBool | StrictInt | FiniteFloat | StrictStr | None] | None = None
     build_on_best: StrictBool = False
     best_architecture_summary: NonEmptyStr | None = None
     best_learning_rate: Annotated[FiniteFloat, Field(gt=0)] | None = None
+    best_optimizer: NonEmptyStr | None = None
+    best_optimizer_config: dict[str, StrictBool | StrictInt | FiniteFloat | StrictStr | None] | None = None
     # Caller assertion: baseline training followed this protocol. Task 7
     # requires it for comparison but cannot independently verify the claim.
     baseline_protocol: ExperimentProtocol | None = None

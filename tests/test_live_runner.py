@@ -5,13 +5,13 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 import numpy as np
 from sklearn.datasets import load_digits
 from neural_network_doctor.tools.training_data import TrainingDataError, verify_disjoint_feature_rows
 
-from scripts.live_doctor_4_agents import InvocationMeter, artifact_details, digits_split_indices
+from scripts.live_doctor_4_agents import InvocationMeter, PRESETS, artifact_details, digits_split_indices, make_source_model
 
 
 def test_invocation_meter_caps_requests_and_records_only_exception_type() -> None:
@@ -28,6 +28,19 @@ def test_invocation_meter_caps_requests_and_records_only_exception_type() -> Non
         meter.invoke(FailingRunnable(), "diagnosis")
     assert meter.count == 1
     assert "private" not in str(meter.failures)
+
+
+def test_opt_in_message_capture_redacts_credentials_without_extra_calls() -> None:
+    runnable = MagicMock()
+    runnable.invoke.return_value = AIMessage(content="Done")
+    messages = [SystemMessage(content="Use the supplied evidence."),
+                HumanMessage(content="api_key=secret-token")]
+    meter = InvocationMeter(1, inspect_execution=True)
+    meter.invoke(runnable, "diagnosis", messages)
+    assert [item["type"] for item in meter.messages] == ["SystemMessage", "HumanMessage", "AIMessage"]
+    assert "secret-token" not in str(meter.messages)
+    assert runnable.invoke.call_count == 1
+    assert InvocationMeter(1).messages == []
 
 
 def test_artifact_details_stay_within_run_directory(tmp_path) -> None:
@@ -66,6 +79,17 @@ def test_digits_final_test_indices_are_disjoint_and_reproducible() -> None:
     assert set(labels[held_out]) == set(range(10))
 
 
+def test_digits_presets_keep_classifier_shape_and_original_default() -> None:
+    assert len(PRESETS) == 6
+    for name in PRESETS:
+        model = make_source_model(42, name)
+        assert tuple(model.input_shape) == (None, 64)
+        assert tuple(model.output_shape) == (None, 10)
+        assert model.layers[-1].activation.__name__ == "softmax"
+    default = make_source_model(42)
+    assert float(default.optimizer.learning_rate.numpy()) == pytest.approx(0.00001)
+
+
 def test_held_out_split_rejects_duplicate_feature_rows() -> None:
     with pytest.raises(TrainingDataError, match="held-out"):
         verify_disjoint_feature_rows(np.array([[1, 2], [3, 4]], dtype="float32"),
@@ -101,7 +125,7 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
 
     client.bind_tools.side_effect = bind_tools
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--live", "--epochs", "1"])
+    monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--live", "--epochs", "1", "--inspect-execution"])
     monkeypatch.setenv("GEMINI_MAX_RETRIES", "0")
     monkeypatch.setenv("DOCTOR_VALIDATION_DEBUG", "0")
     monkeypatch.setattr(runner, "load_gemini_config", lambda: SimpleNamespace(model="offline-fixture"))
@@ -113,6 +137,9 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
     output = capsys.readouterr().out
     result = json.loads(next(line.removeprefix("Result JSON: ") for line in output.splitlines() if line.startswith("Result JSON: ")))
     assert result["api_attempts"] == 6  # Invocations of scripted mocks, not API requests.
+    assert result["checkpoint_history"]
+    assert any(item["type"] == "AIMessage" for item in result["inspected_messages"])
+    assert any(item["type"] == "ToolMessage" for item in result["inspected_messages"])
     assert len(result["experiments"]) == 1
     assert result["baseline_score"] is not None
     assert result["final_test_metrics"] is not None

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+import json
 
 import numpy as np
 import pytest
@@ -11,12 +13,12 @@ import tensorflow as tf
 import neural_network_doctor.tools.model_training as training
 from neural_network_doctor.agents.modification import validate_modification_report
 from neural_network_doctor.graph.state import (
-    DiagnosisFinding, DoctorState, OptimizationObjective, ResearchEvidence,
+    AttemptedModification, DiagnosisFinding, DoctorState, OptimizationObjective, ResearchEvidence,
 )
 from neural_network_doctor.tools.model_inspection import inspect_model
 from neural_network_doctor.tools.model_training import (
     ModelTrainingError, TrainingConfig, run_continued_experiment,
-    run_controlled_experiment,
+    run_controlled_experiment, train_baseline,
 )
 from neural_network_doctor.tools.training_data import prepare_training_data
 
@@ -108,6 +110,67 @@ def test_real_second_candidate_reuses_saved_baseline_and_preserves_best(tmp_path
     assert all(np.array_equal(a, b) for a, b in zip(source_weights, model.get_weights(), strict=True))
     assert all(np.array_equal(a, b) for a, b in zip(baseline_weights, first.baseline.model.get_weights(), strict=True))
     assert DoctorState.model_validate_json(second.state.model_dump_json()) == second.state
+
+
+@pytest.mark.parametrize("kind,parameters,expected_optimizer,attribute,expected_value,legacy", [
+    ("optimizer", {"name": "RMSprop"}, "RMSprop", None, None, False),
+    ("gradient_clipping", {"clipnorm": 1.0}, "Adam", "clipnorm", 1.0, False),
+    ("momentum", {"momentum": 0.8}, "SGD", "momentum", 0.8, False),
+    ("adam_beta", {"beta_1": 0.8}, "Adam", "beta_1", 0.8, False),
+    ("learning_rate", {"value": 0.005}, "Adam", None, None, True),
+])
+def test_optimizer_configuration_is_reconstructed_for_next_candidate(tmp_path: Path, monkeypatch,
+                                                                          kind, parameters, expected_optimizer, attribute, expected_value, legacy):
+    source = tf.keras.Sequential([tf.keras.Input(shape=(4,)), tf.keras.layers.Dense(6, activation="relu"),
+                                  tf.keras.layers.Dense(1, activation="sigmoid")])
+    optimizer = tf.keras.optimizers.SGD(0.01) if kind == "momentum" else tf.keras.optimizers.Adam(0.01)
+    source.compile(optimizer=optimizer, loss="binary_crossentropy", metrics=["accuracy"])
+    axis = np.linspace(-1, 1, 32, dtype=np.float32)
+    x = np.column_stack((axis, axis * axis, np.sin(axis), np.cos(axis))).astype(np.float32)
+    data = prepare_training_data(x, (axis > 0).astype(np.int64), seed=11, dataset_ref="optimizer-inheritance")
+    objective = OptimizationObjective(metric_name="validation_accuracy", direction="maximize")
+    state = DoctorState(dataset_ref=data.dataset_ref, optimization_objective=objective, build_on_best=True,
+                        research_evidence=[ResearchEvidence(source="local", recommendation="Test optimizer settings.")])
+    config = TrainingConfig(epochs=1, batch_size=8, seed=11, dataset_ref=data.dataset_ref,
+                            validation_split_ref=data.validation_split_ref, objective=objective)
+    root = tmp_path / "artifacts"
+    baseline, state = train_baseline(source, state=state, data=data, config=config, output_dir=root)
+    _, proposals = validate_modification_report({"proposals": [
+        {"kind": kind, "parameters": parameters, "rationale": "Test an optimizer setting.", "research_evidence_index": 0},
+        {"kind": "learning_rate", "parameters": {"value": 0.003}, "rationale": "Test its rate.", "research_evidence_index": 0},
+    ], "summary": "Two controlled tests."}, state)
+    state = state.with_updates(proposed_modifications=proposals)
+    first = run_continued_experiment(source, proposals[0], state=state, data=data, config=config,
+                                     output_dir=root, allow_first_attempt=True)
+    assert first.candidate is not None and first.error is None
+    parent = first.candidate
+    if legacy:
+        metadata_path = Path(parent.model_ref).with_name("metadata.json")
+        metadata = json.loads(metadata_path.read_text())
+        metadata["compilation"].pop("optimizer_config")
+        metadata_path.write_text(json.dumps(metadata))
+    state = first.state.with_updates(
+        attempted_modifications=[AttemptedModification(experiment_number=1, proposal=proposals[0],
+                                                        status="completed", parent_model_ref=baseline.model_ref)],
+        best_architecture_summary=parent.architecture_summary,
+        best_learning_rate=parent.compilation.learning_rate,
+    )
+    real_assess = training.assess_evaluation
+    calls = 0
+    def select_parent_once(current):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return SimpleNamespace(best_referenced=SimpleNamespace(model_ref=parent.model_ref,
+                                   score=parent.metrics.validation_accuracy))
+        return real_assess(current)
+    monkeypatch.setattr(training, "assess_evaluation", select_parent_once)
+    second = run_continued_experiment(source, proposals[1], state=state, data=data, config=config, output_dir=root)
+    assert second.error is None and second.candidate is not None
+    assert type(second.candidate.model.optimizer).__name__ == expected_optimizer
+    if attribute:
+        assert getattr(second.candidate.model.optimizer, attribute) == pytest.approx(expected_value)
+    assert float(second.candidate.model.optimizer.learning_rate.numpy()) == pytest.approx(0.003)
 
 
 def test_candidate_failure_resolves_only_new_attempt(tmp_path: Path, monkeypatch):
