@@ -322,3 +322,49 @@ def test_run_with_an_empty_final_round_still_counts_as_complete() -> None:
     )
     assert stages_produced_experiment(state) is True
     assert stages_produced_experiment(state.with_updates(attempted_modifications=[], experiment_history=[])) is False
+
+
+def _offline_setup(runner, monkeypatch, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(runner, "load_gemini_config", lambda: SimpleNamespace(model="offline-fixture"))
+    monkeypatch.setattr(runner, "LocalSentenceTransformerEmbeddings", lambda: SimpleNamespace(dimension=8))
+    monkeypatch.setattr(runner, "ResearchVectorStore", lambda *args, **kwargs: SimpleNamespace(count=lambda: 1))
+    monkeypatch.setattr(runner, "DiagnosisRetriever", lambda store: lambda state: ())
+
+
+def _events(run_dir) -> list[dict]:
+    return [json.loads(line) for line in (run_dir / "events.jsonl").read_text().splitlines()]
+
+
+def test_rejected_upload_records_its_reason_in_the_run_folder(tmp_path, monkeypatch, capsys) -> None:
+    import tensorflow as tf
+    import scripts.live_doctor_4_agents as runner
+
+    _offline_setup(runner, monkeypatch, tmp_path)
+    model = tf.keras.Sequential([tf.keras.Input((2,)), tf.keras.layers.Dense(2, activation="softmax")])
+    model.compile(optimizer="adam", loss="sparse_categorical_crossentropy", metrics=["accuracy"])
+    model.save(tmp_path / "model.keras")
+    x = np.repeat(np.arange(20, dtype="float32").reshape(10, 2), 4, axis=0)  # every row 4 times
+    np.savez(tmp_path / "data.npz", x=x, y=np.tile(np.array([0, 1], dtype="int64"), 20))
+    monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--live", "--run-id", "aaaaaaaaaaaa",
+                                     "--model-file", str(tmp_path / "model.keras"),
+                                     "--dataset-file", str(tmp_path / "data.npz")])
+    assert runner.main() == 2
+    assert "Input error: Identical feature rows" in capsys.readouterr().out
+    [stopped] = [event for event in _events(tmp_path / "artifacts/live_doctor_runs/aaaaaaaaaaaa")
+                 if event["kind"] == "run_stopped"]
+    assert stopped["stage"] == "input validation"
+    assert "Identical feature rows" in stopped["reason"] and "numpy.unique" in stopped["reason"]
+
+
+def test_setup_failure_is_recorded_before_it_propagates(tmp_path, monkeypatch) -> None:
+    import scripts.live_doctor_4_agents as runner
+
+    _offline_setup(runner, monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, "ResearchVectorStore", lambda *args, **kwargs: SimpleNamespace(count=lambda: 0))
+    monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--live", "--run-id", "bbbbbbbbbbbb"])
+    with pytest.raises(RuntimeError, match="RAG collection is empty"):
+        runner.main()
+    [stopped] = _events(tmp_path / "artifacts/live_doctor_runs/bbbbbbbbbbbb")
+    assert stopped["kind"] == "run_stopped" and stopped["stage"] == "setup"
+    assert "RAG collection is empty" in stopped["reason"]

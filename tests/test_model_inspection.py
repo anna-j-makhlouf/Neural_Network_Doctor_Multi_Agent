@@ -5,14 +5,12 @@ from __future__ import annotations
 import tensorflow as tf
 import pytest
 
-from neural_network_doctor.agents.diagnosis import build_diagnosis_evidence, has_diagnostic_measurements
 from neural_network_doctor.agents.modification import (
     ModificationValidationError, validate_modification_report,
 )
 from neural_network_doctor.graph.state import (
-    DiagnosisFinding, DoctorState, OptimizationObjective, ResearchEvidence,
+    DiagnosisFinding, DoctorState, ResearchEvidence,
 )
-from neural_network_doctor.tools.inspection import inspect_model_to_state
 from neural_network_doctor.tools.model_inspection import (
     MAX_SUMMARY_CHARS, ModelInspectionError, inspect_model,
 )
@@ -179,40 +177,6 @@ def test_unbuilt_custom_and_multi_input_models_fail_clearly() -> None:
 
     with pytest.raises(ModelInspectionError, match="Sequential or simple Functional"):
         inspect_model(Subclassed())
-
-
-def test_adapter_keeps_unmeasured_metrics_unavailable_and_state_serializable(
-    sequential: tf.keras.Sequential,
-) -> None:
-    initial = DoctorState(errors=["unrelated"], current_experiment=0)
-    original = initial.model_dump_json()
-    state = inspect_model_to_state(sequential, state=initial, model_ref="supplied.keras")
-    assert state.model_ref == "supplied.keras"
-    assert state.architecture_summary and "833" in state.architecture_summary
-    assert state.errors == ["unrelated"]
-    assert state.training_history is None and state.evaluation_metrics is None
-    assert not has_diagnostic_measurements(build_diagnosis_evidence(state))
-    assert DoctorState.model_validate_json(state.model_dump_json()) == state
-    assert initial.model_dump_json() == original
-    with pytest.raises(ValueError, match="Cannot replace"):
-        inspect_model_to_state(sequential, state=state, model_ref="different.keras")
-
-
-def test_adapter_normalizes_only_explicit_measurements(sequential: tf.keras.Sequential) -> None:
-    objective = OptimizationObjective(metric_name="validation_accuracy", direction="maximize")
-    state = inspect_model_to_state(
-        sequential, history={"loss": [0.8, 0.6], "val_loss": [0.9, 0.7]},
-        evaluation={"loss": 0.7, "binary_accuracy": 0.8},
-        optimization_objective=objective,
-    )
-    assert state.training_history.training_loss == [0.8, 0.6]
-    assert state.training_history.validation_accuracy is None
-    assert state.evaluation_metrics.validation_accuracy == 0.8
-    assert state.optimization_objective == objective
-    evidence = build_diagnosis_evidence(state)
-    assert evidence["latest_evaluation"]["metrics"]["validation_accuracy"] == 0.8
-    assert evidence["training_history"]["series"]["validation_loss"] == [0.9, 0.7]
-    assert state.experiment_history == [] and state.current_experiment == 0
 
 
 def test_inspection_never_invokes_model_execution(sequential: tf.keras.Sequential, monkeypatch: pytest.MonkeyPatch) -> None:

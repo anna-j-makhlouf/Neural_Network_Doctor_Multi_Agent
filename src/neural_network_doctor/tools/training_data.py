@@ -92,18 +92,31 @@ def _row_digest(row: np.ndarray) -> bytes:
     return sha256(normalized.tobytes(order="C")).digest()
 
 
-def _reject_cross_split_duplicates(x_train: np.ndarray, x_val: np.ndarray) -> None:
-    """Find exact value-equal feature rows in O(samples × features) expected time."""
+DUPLICATE_FIX_HINT = (
+    "Remove duplicate rows before uploading, for example: "
+    "_, keep = numpy.unique(x, axis=0, return_index=True); keep.sort(); x, y = x[keep], y[keep]."
+)
+
+
+def _count_cross_split_duplicates(x_train: np.ndarray, x_val: np.ndarray) -> int:
+    """Count rows of ``x_val`` value-equal to a row of ``x_train``, in O(samples × features)."""
     training_rows: dict[bytes, list[int]] = {}
     for index, row in enumerate(x_train):
         training_rows.setdefault(_row_digest(row), []).append(index)
-    for row in x_val:
-        for index in training_rows.get(_row_digest(row), ()):
-            # Confirm equality so a digest collision cannot reject valid data.
-            if np.array_equal(row, x_train[index]):
-                raise TrainingDataError(
-                    "Identical feature rows occur in training and validation splits"
-                )
+    # Confirm equality so a digest collision cannot reject valid data.
+    return sum(
+        1 for row in x_val
+        if any(np.array_equal(row, x_train[index]) for index in training_rows.get(_row_digest(row), ()))
+    )
+
+
+def _reject_cross_split_duplicates(x_train: np.ndarray, x_val: np.ndarray) -> None:
+    count = _count_cross_split_duplicates(x_train, x_val)
+    if count:
+        raise TrainingDataError(
+            "Identical feature rows occur in training and validation splits "
+            f"({count} validation row(s) also appear in training). {DUPLICATE_FIX_HINT}"
+        )
 
 
 def verify_disjoint_feature_rows(left: np.ndarray, right: np.ndarray) -> None:
@@ -111,10 +124,12 @@ def verify_disjoint_feature_rows(left: np.ndarray, right: np.ndarray) -> None:
     if (not isinstance(left, np.ndarray) or not isinstance(right, np.ndarray)
             or left.ndim != 2 or right.ndim != 2 or left.shape[1] != right.shape[1]):
         raise TrainingDataError("Split feature arrays are incompatible")
-    try:
-        _reject_cross_split_duplicates(left, right)
-    except TrainingDataError:
-        raise TrainingDataError("Identical feature rows occur in development and held-out test splits") from None
+    count = _count_cross_split_duplicates(left, right)
+    if count:
+        raise TrainingDataError(
+            "Identical feature rows occur in development and held-out test splits "
+            f"({count} test row(s) also appear in the development data). {DUPLICATE_FIX_HINT}"
+        )
 
 
 def _data_digest(data: PreparedTrainingData) -> str:

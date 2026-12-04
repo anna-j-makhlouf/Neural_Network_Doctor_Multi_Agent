@@ -195,3 +195,26 @@ def test_inputs_must_be_numpy_arrays_and_split_must_leave_training_samples() -> 
     with pytest.raises(TrainingDataError, match="no training"):
         prepare_training_data(features[:2], labels[:2], seed=1, validation_fraction=0.9,
                               dataset_ref="too-small")
+
+
+def test_duplicate_row_error_counts_rows_and_explains_the_fix() -> None:
+    features = np.arange(40, dtype=np.float32).reshape(20, 2)
+    labels = np.tile(np.array([0, 1]), 10)
+    prepared = prepare_training_data(features, labels, seed=2, dataset_ref="fixture")
+    duplicate_val = prepared.x_val.copy()
+    duplicate_val[:2] = prepared.x_train[:2]
+    duplicate_val.setflags(write=False)
+    with pytest.raises(TrainingDataError) as error:
+        verify_prepared_training_data(replace(prepared, x_val=duplicate_val))
+    message = str(error.value)
+    assert "(2 validation row(s) also appear in training)" in message
+    assert "numpy.unique(x, axis=0, return_index=True)" in message
+
+
+def test_duplicate_rows_across_development_and_test_are_counted() -> None:
+    from neural_network_doctor.tools.training_data import verify_disjoint_feature_rows
+
+    left = np.arange(12, dtype=np.float32).reshape(6, 2)
+    with pytest.raises(TrainingDataError, match=r"\(3 test row\(s\) also appear in the development data\)"):
+        verify_disjoint_feature_rows(left, left[:3].copy())
+    verify_disjoint_feature_rows(left, left[:3] + 100)

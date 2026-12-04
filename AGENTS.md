@@ -173,7 +173,7 @@ Prefer minimal dependencies.
 
 ## Development Workflow
 
-Implement the project incrementally according to PROJECT_PLAN.md.
+Implement the project incrementally according to docs/PROJECT_PLAN.md.
 
 Work on one numbered task at a time.
 
@@ -193,7 +193,7 @@ Run real Gemini API tests only when needed.
 
 ## Testing Requirements
 
-Follow TESTING_PLAN.md.
+Follow docs/TESTING_PLAN.md.
 
 Do not mark a task complete merely because code was generated.
 

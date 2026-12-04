@@ -161,7 +161,7 @@ investigations can be reopened without training or API calls.
 ## Tests
 
 ```bash
-python -m pytest -q          # 966 offline tests, ~2 minutes on CPU, no API calls
+python -m pytest -q          # 930 offline tests, ~2 minutes on CPU, no API calls
 ```
 
 Routine tests use scripted LLM responses and tiny real Keras models. An opt-in
@@ -212,7 +212,7 @@ src/neural_network_doctor/
   utils/                    Gemini client (retries, pacing), API error sanitizing, metrics
 tests/                      Offline pytest suite (agent_chain.py and placeholder_graph.py
                             are test-only harness graphs)
-docs/development_history.md Archived task-by-task development notes
+docs/                       Development plan, testing plan, logs and archived task notes
 ```
 
 ## Limitations and responsible use

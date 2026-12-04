@@ -363,6 +363,11 @@ def make_source_model(seed: int = SEED, preset: str = "slow") -> tf.keras.Sequen
     return model
 
 
+def redacted(text: str, limit: int = 600) -> str:
+    """Bounded text with credential-like patterns removed, for the event log."""
+    return _preview(text, limit)[0]
+
+
 def stages_produced_experiment(state: DoctorState) -> bool:
     """True when diagnosis, research and a proposal led to a measured experiment.
 
@@ -417,6 +422,14 @@ def main() -> int:
         output_dir.mkdir(parents=True, exist_ok=False)
     except FileExistsError:
         raise RuntimeError("Run ID already exists; refusing to reuse its artifact directory.") from None
+    # Started before any check so an early stop leaves its reason in the run folder.
+    events = EventLog(output_dir / "events.jsonl")
+
+    def stopped_early(stage: str, reason: str) -> int:
+        """Print and record why the run ended before baseline training; exit code 2."""
+        print(f"Input error: {reason}" if stage == "input validation" else reason)
+        events.write("run_stopped", stage=stage, reason=redacted(reason))
+        return 2
 
     # Transient 408/429/5xx errors are retried inside the SDK according to
     # GEMINI_MAX_RETRIES (0-2). Retries stay within one metered invocation.
@@ -424,17 +437,21 @@ def main() -> int:
     os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
     # All failure-prone API/RAG configuration checks happen before training or calls.
-    gemini_config = load_gemini_config()
-    embeddings = LocalSentenceTransformerEmbeddings()
-    # The expanded collection is built explicitly and does not overwrite the old index.
-    store = ResearchVectorStore(
-        embeddings,
-        model_id=DEFAULT_EMBEDDING_MODEL,
-        dimension=embeddings.dimension,
-        collection_name="doctor_research_expanded",
-    )
-    if store.count() == 0:
-        raise RuntimeError("Expanded RAG collection is empty. Run scripts/demo_rag.py --real-local --expanded first.")
+    try:
+        gemini_config = load_gemini_config()
+        embeddings = LocalSentenceTransformerEmbeddings()
+        # The expanded collection is built explicitly and does not overwrite the old index.
+        store = ResearchVectorStore(
+            embeddings,
+            model_id=DEFAULT_EMBEDDING_MODEL,
+            dimension=embeddings.dimension,
+            collection_name="doctor_research_expanded",
+        )
+        if store.count() == 0:
+            raise RuntimeError("Expanded RAG collection is empty. Run scripts/demo_rag.py --real-local --expanded first.")
+    except Exception as error:
+        events.write("run_stopped", stage="setup", reason=redacted(f"{type(error).__name__}: {error}"))
+        raise
     retriever = DiagnosisRetriever(store)
     print(f"Local RAG: {store.count()} cached chunks in doctor_research_expanded; no downloads requested")
     invocation_limit = MAX_GEMINI_INVOCATIONS * args.max_experiments + len(args.follow_up)
@@ -449,8 +466,7 @@ def main() -> int:
             source = load_model_template(args.model_file)
             features, labels = load_numpy_dataset(args.dataset_file)
         except InputError as error:
-            print(f"Input error: {error}")
-            return 2
+            return stopped_early("input validation", str(error))
         dataset_ref = "user-npz-v1"
         dataset_summary = "User-supplied numeric classification data; fixed validation and held-out test splits."
     else:
@@ -465,8 +481,7 @@ def main() -> int:
     try:
         dev_indices, test_indices = digits_split_indices(labels, args.seed)
     except ValueError:
-        print("Input error: each class needs enough examples for a stratified test split.")
-        return 2
+        return stopped_early("input validation", "each class needs enough examples for a stratified test split.")
     if args.model_file is None and args.preset == "overfit":
         dev_indices, _ = train_test_split(dev_indices, train_size=100, random_state=args.seed,
                                           stratify=labels[dev_indices])
@@ -478,8 +493,7 @@ def main() -> int:
             x_dev, y_dev, seed=args.seed, validation_fraction=0.2, dataset_ref=dataset_ref,
         )
     except TrainingDataError as error:
-        print(f"Input error: {error}")
-        return 2
+        return stopped_early("input validation", str(error))
     objective = OptimizationObjective(
         metric_name=args.objective,
         direction="maximize" if args.objective == "validation_accuracy" else "minimize",
@@ -504,7 +518,6 @@ def main() -> int:
         shuffle=False,
         deterministic=False,
     )
-    events = EventLog(output_dir / "events.jsonl")
     events.write("run_started", run_id=output_dir.name, model=getattr(gemini_config, "model", None),
                  max_experiments=args.max_experiments, objective=args.objective,
                  preset=args.preset if args.model_file is None else None)
