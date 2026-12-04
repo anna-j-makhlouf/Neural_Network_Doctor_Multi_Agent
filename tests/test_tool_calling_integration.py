@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 
-from neural_network_doctor.graph.integrated_workflow import invoke_integrated_graph
+from agent_chain import invoke_integrated_graph
 from neural_network_doctor.graph.state import DoctorState, OptimizationObjective
 from neural_network_doctor.rag.documents import bundled_documents
 from neural_network_doctor.rag.retrieval import DiagnosisRetriever

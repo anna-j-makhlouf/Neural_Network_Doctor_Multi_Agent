@@ -12,7 +12,7 @@ from pydantic import ValidationError
 import pytest
 
 from neural_network_doctor.agents.research import ResearchSource
-from neural_network_doctor.graph.integrated_workflow import (
+from agent_chain import (
     MAX_INTEGRATED_TRACE_ENTRIES, build_integrated_graph, invoke_integrated_graph,
 )
 from neural_network_doctor.graph.state import (

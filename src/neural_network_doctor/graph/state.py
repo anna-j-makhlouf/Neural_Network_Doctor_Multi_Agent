@@ -123,6 +123,23 @@ class ExperimentResult(_StateRecord):
     early_stopping_had_effect: StrictBool | None = None
 
 
+class DataChecks(_StateRecord):
+    """Python-measured facts about the data and the baseline's predictions."""
+
+    validation_size: PositiveInt
+    class_count: PositiveInt
+    # Share of validation samples in the most common class: the accuracy a
+    # model reaches by always predicting that class.
+    validation_majority_class_share: Annotated[FiniteFloat, Field(ge=0, le=1)]
+    # Distinct classes the trained baseline predicted on the validation split.
+    baseline_predicted_class_count: PositiveInt
+    baseline_predicts_single_class: StrictBool
+    feature_abs_max: Annotated[FiniteFloat, Field(ge=0)]
+    # Largest / smallest nonzero per-feature standard deviation (training split).
+    feature_std_ratio: Annotated[FiniteFloat, Field(ge=1)] | None = None
+    features_look_unscaled: StrictBool
+
+
 class FailedExperiment(_StateRecord):
     """An attempted experiment that finished without measured results."""
 
@@ -150,6 +167,7 @@ class DoctorState(_StateRecord):
     model_ref: NonEmptyStr | None = None
     architecture_summary: NonEmptyStr | None = None
     training_history: MetricHistory | None = None
+    data_checks: DataChecks | None = None
     evaluation_metrics: StandardMetrics | None = None
     dataset_ref: NonEmptyStr | None = None
     dataset_summary: NonEmptyStr | None = None

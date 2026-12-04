@@ -11,7 +11,7 @@ from pydantic import (
     ValidationError, model_validator,
 )
 
-from neural_network_doctor.agents.diagnosis import convergence_assessment
+from neural_network_doctor.agents.diagnosis import convergence_assessment, data_check_evidence
 from neural_network_doctor.agents.research import (
     MAX_DIAGNOSIS_EVIDENCE_CHARS, MAX_DIAGNOSIS_FINDINGS,
     MAX_DIAGNOSIS_ISSUE_CHARS, MAX_DIAGNOSIS_SUMMARY_CHARS,
@@ -184,6 +184,11 @@ still learning when training ended: prefer changes that help the model learn
 faster within the same budget (for example a higher learning_rate or a
 different optimizer) over adding regularization or reducing capacity, and say
 in the summary that re-running with more epochs is worth trying.
+data_checks are measured by Python. When the baseline predicts a single class
+and the features look unscaled, no supported change can rescale the data:
+still propose the most promising supported experiments (often learning_rate
+or optimizer), and state in the summary that the user should standardize the
+input features.
 These parameters are experimental choices, not validated optima. No model is
 modified or trained by this agent."""
 
@@ -247,6 +252,7 @@ def modification_messages(state: DoctorState) -> list[SystemMessage | HumanMessa
         "training_epochs": (state.experiment_protocol.training_epochs
                             if state.experiment_protocol is not None else None),
         "baseline_convergence": convergence_assessment(state.training_history),
+        "data_checks": data_check_evidence(state.data_checks),
         "build_on_best": state.build_on_best,
         "best_architecture_summary": state.best_architecture_summary,
         "best_learning_rate": state.best_learning_rate,

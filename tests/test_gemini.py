@@ -1,4 +1,4 @@
-"""Offline tests for Gemini settings and the isolated LangGraph call."""
+"""Offline tests for Gemini settings, retries, pacing and client construction."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import subprocess
 import warnings
 from unittest.mock import MagicMock
 
@@ -16,21 +15,9 @@ import tenacity.nap
 from google.genai import _api_client as genai_api_client
 from google.genai import errors as genai_errors
 from google.genai._api_client import retry_args
-from langchain_core.messages import AIMessage, HumanMessage
-from langchain_google_genai.chat_models import (
-    GoogleAPIError,
-    GoogleAuthenticationError,
-    GoogleInvalidRequestError,
-    GooglePermissionDeniedError,
-    GoogleRateLimitError,
-)
+from langchain_core.messages import HumanMessage
 from tenacity import Retrying, wait_none
 
-from neural_network_doctor.graph.gemini_workflow import (
-    build_gemini_demo_graph,
-    invoke_gemini_demo_graph,
-)
-from neural_network_doctor.graph.state import DoctorState
 from neural_network_doctor.utils import gemini
 
 
@@ -284,110 +271,6 @@ def test_client_constructor_failure_has_no_secret_in_error(
     with pytest.raises(gemini.GeminiConfigurationError) as caught:
         gemini.create_gemini_client(settings)
     assert "test-secret-to-hide" not in str(caught.value)
-
-
-def test_gemini_graph_uses_human_message_and_preserves_state() -> None:
-    client = MagicMock()
-    response = AIMessage(content="Validation accuracy measures generalization.", id="reply-1")
-    client.invoke.return_value = response
-    initial = DoctorState(
-        model_ref="original.keras",
-        dataset_ref="dataset-a",
-        warnings=["Existing warning"],
-        messages=[HumanMessage(content="First question", id="user-1"),
-                  HumanMessage(content="Explain validation accuracy", id="user-2")],
-    )
-    factory = MagicMock(return_value=client)
-    graph = build_gemini_demo_graph(factory)
-    factory.assert_not_called()
-    client.invoke.assert_not_called()
-    result = DoctorState.model_validate(graph.invoke(initial))
-    factory.assert_called_once()
-    assert result.stage == "finished"
-    assert result.errors == []
-    assert [type(message) for message in result.messages] == [HumanMessage, HumanMessage, AIMessage]
-    assert result.messages[-1].content == response.content
-    assert result.model_ref == initial.model_ref
-    assert result.dataset_ref == initial.dataset_ref
-    assert result.warnings == initial.warnings
-    assert len(initial.messages) == 2
-    sent = client.invoke.call_args.args[0]
-    assert len(sent) == 1 and isinstance(sent[0], HumanMessage)
-    assert sent[0].content == "Explain validation accuracy"
-
-
-@pytest.mark.parametrize("response", [None, HumanMessage(content="wrong type"), AIMessage(content=" ")])
-def test_empty_or_malformed_response_records_error_without_fake_answer(response: object) -> None:
-    client = MagicMock()
-    client.invoke.return_value = response
-    initial = DoctorState(messages=[HumanMessage(content="A question")])
-    result = invoke_gemini_demo_graph(initial, lambda: client)
-    assert len(result.messages) == 1
-    assert result.stage == "input"
-    assert "invalid AIMessage" in result.errors[-1]
-
-
-def test_missing_human_prompt_does_not_construct_client() -> None:
-    factory = MagicMock()
-    result = invoke_gemini_demo_graph(DoctorState(), factory)
-    assert "nonempty HumanMessage" in result.errors[-1]
-    factory.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("failure", "expected"),
-    [
-        (GoogleAuthenticationError("test-secret-to-hide"), "authentication failed"),
-        (GooglePermissionDeniedError("test-secret-to-hide"), "access was denied"),
-        (GoogleRateLimitError("test-secret-to-hide"), "rate limit"),
-        (TimeoutError("test-secret-to-hide"), "timed out"),
-        (httpx.ReadTimeout("test-secret-to-hide"), "timed out"),
-        (GoogleInvalidRequestError("test-secret-to-hide"), "request was rejected"),
-        (GoogleAPIError(code=503, response_json={"message": "test-secret-to-hide"}, response=None), "temporarily unavailable"),
-        (RuntimeError("test-secret-to-hide"), "request failed"),
-    ],
-)
-def test_provider_failures_are_classified_and_sanitized(failure: Exception, expected: str) -> None:
-    client = MagicMock()
-    client.invoke.side_effect = failure
-    state = invoke_gemini_demo_graph(
-        DoctorState(messages=[HumanMessage(content="Explain accuracy")]),
-        lambda: client,
-    )
-    assert expected in state.errors[-1]
-    assert "test-secret-to-hide" not in state.errors[-1]
-    assert len(state.messages) == 1
-
-
-def test_missing_key_in_graph_is_visible_without_leaking_value() -> None:
-    def missing_client() -> None:
-        raise gemini.GeminiConfigurationError("test-secret-to-hide")
-
-    state = invoke_gemini_demo_graph(
-        DoctorState(messages=[HumanMessage(content="Explain accuracy")]),
-        missing_client,
-    )
-    assert "configuration failed" in state.errors[-1]
-    assert "test-secret-to-hide" not in state.errors[-1]
-
-
-def test_live_script_exits_before_request_when_key_missing(
-    project_root: Path,
-) -> None:
-    environment = dict(os.environ)
-    environment["GOOGLE_API_KEY"] = ""
-    result = subprocess.run(
-        [str(project_root / ".venv" / "bin" / "python"),
-         str(project_root / "scripts" / "demo_gemini.py")],
-        cwd=project_root,
-        env=environment,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert result.returncode == 2
-    assert "GOOGLE_API_KEY is missing" in result.stderr
-    assert "Gemini response:" not in result.stdout
 
 
 def test_requests_are_paced_by_one_limiter_shared_across_agent_clients(

@@ -1,8 +1,17 @@
-"""Deterministic placeholder nodes for the Task 2B graph demonstration."""
+"""Test fixture: a five-node placeholder graph over DoctorState.
+
+Formerly ``graph/nodes.py`` and ``build_doctor_graph`` (the first project
+skeleton). Kept only to test DoctorState reducers, partial updates and the
+validated invocation boundary in ``graph/workflow.py``.
+"""
 
 from __future__ import annotations
 
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+
 from neural_network_doctor.graph.state import DoctorState, ExecutionTrace
+from neural_network_doctor.graph.workflow import invoke_doctor_graph as _invoke
 
 
 def _placeholder_update(
@@ -70,3 +79,27 @@ def evaluation_node(state: DoctorState) -> dict[str, object]:
         trace_name="evaluation",
         note="training and evaluation were not performed",
     )
+
+
+def build_doctor_graph() -> CompiledStateGraph:
+    """Compile the placeholder workflow; node names resolve at call time."""
+    builder = StateGraph(DoctorState)
+    builder.add_node("inspection", inspection_node)
+    builder.add_node("diagnosis", diagnosis_node)
+    builder.add_node("research", research_node)
+    builder.add_node("modification", modification_node)
+    builder.add_node("evaluation", evaluation_node)
+    builder.add_edge(START, "inspection")
+    builder.add_edge("inspection", "diagnosis")
+    builder.add_edge("diagnosis", "research")
+    builder.add_edge("research", "modification")
+    builder.add_edge("modification", "evaluation")
+    builder.add_edge("evaluation", END)
+    return builder.compile()
+
+
+def invoke_doctor_graph(
+    initial_state: DoctorState | dict[str, object],
+    graph: CompiledStateGraph | None = None,
+) -> DoctorState:
+    return _invoke(initial_state, graph if graph is not None else build_doctor_graph())

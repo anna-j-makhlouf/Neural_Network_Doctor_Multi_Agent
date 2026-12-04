@@ -28,7 +28,6 @@ from neural_network_doctor.graph.conditional_routing import (
 from neural_network_doctor.graph.diagnosis_workflow import make_diagnosis_node
 from neural_network_doctor.graph.evaluation_workflow import make_evaluation_node
 from neural_network_doctor.graph.experiment_tool_workflow import invoke_experiment_tool_session
-from neural_network_doctor.graph.integrated_workflow import _traced
 from neural_network_doctor.graph.modification_workflow import make_modification_node
 from neural_network_doctor.graph.memory import thread_config
 from neural_network_doctor.graph.experiments import blocking_errors
@@ -36,6 +35,8 @@ from neural_network_doctor.graph.research_workflow import make_research_node
 from neural_network_doctor.graph.state import (
     AttemptedModification, DoctorState, ExecutionTrace,
 )
+from neural_network_doctor.graph.tracing import traced_agent_node
+from neural_network_doctor.tools.data_checks import measure_data_checks
 from neural_network_doctor.tools.experiment_tool import (
     BaselineReadyExperimentToolContext, ContinuedExperimentToolContext, ExperimentToolContext,
 )
@@ -363,7 +364,40 @@ def _final_report(state: DoctorState) -> str:
             f"({drop:.1f}% drop), so the model may be undertrained within the {budget} budget. "
             "Re-run with more epochs (up to 20) to check; every candidate uses the same budget."
         )
+    lines.extend(_data_check_lines(state, metric))
     return "\n".join(lines)
+
+
+def _data_check_lines(state: DoctorState, metric: str) -> list[str]:
+    """Report lines from Python-measured data checks; empty when nothing stood out."""
+    checks = state.data_checks
+    if checks is None:
+        return []
+    lines: list[str] = []
+    share = checks.validation_majority_class_share
+    if checks.baseline_predicts_single_class:
+        lines.append(
+            "Data check: the baseline predicted the same class for every validation sample; "
+            f"its accuracy equals the most common class's share ({share:.4f})."
+        )
+        if metric == "validation_accuracy" and state.experiment_history:
+            at_share = sum(
+                1 for item in state.experiment_history
+                if item.validation_metrics.validation_accuracy is not None
+                and abs(item.validation_metrics.validation_accuracy - share) < 1e-6
+            )
+            if at_share:
+                lines.append(
+                    f"{at_share} of {len(state.experiment_history)} completed candidate(s) scored exactly "
+                    "that share, so they most likely also predict a single class."
+                )
+    if checks.features_look_unscaled:
+        lines.append(
+            f"Recommendation: input features look unscaled (largest absolute value {checks.feature_abs_max:.4g}). "
+            "Standardize them before uploading (for example with scikit-learn's StandardScaler) and re-run; "
+            "the agents cannot rescale data."
+        )
+    return lines
 
 
 def invoke_improvement_loop(
@@ -465,7 +499,7 @@ def invoke_improvement_loop(
     builder = StateGraph(DoctorState)
     builder.add_node("route", observed("routing", _route_node(runtime)))
     builder.add_node("experiment", observed("experiment", _attempt_node(runtime)))
-    builder.add_node("evaluation", observed("evaluation", _traced("evaluation", make_evaluation_node(evaluation_client_factory))))
+    builder.add_node("evaluation", observed("evaluation", traced_agent_node("evaluation", make_evaluation_node(evaluation_client_factory))))
     builder.add_node("finalize", lambda state: {
         "stage": "finished", "final_report": _final_report(state),
     })
@@ -477,21 +511,25 @@ def invoke_improvement_loop(
                     output_dir=output_dir, on_event=emit,
                 )
                 runtime.baseline_run = baseline
+                try:  # Advisory facts: a failed check never blocks the investigation.
+                    prepared = prepared.with_updates(data_checks=measure_data_checks(baseline.model, data))
+                except Exception:
+                    emit("data checks: unavailable")
                 return _state_changes(state, prepared)
             except ModelTrainingError as error:
                 return {"errors": [*state.errors, f"Baseline: {error.safe_reason}"],
                         "evaluation_metrics": None, "training_history": None}
 
         builder.add_node("baseline", observed("baseline", baseline_node))
-        builder.add_node("diagnosis", observed("diagnosis", _traced("diagnosis", make_diagnosis_node(diagnosis_client_factory))))
-        builder.add_node("research", observed("research", _traced("research", make_research_node(
+        builder.add_node("diagnosis", observed("diagnosis", traced_agent_node("diagnosis", make_diagnosis_node(diagnosis_client_factory))))
+        builder.add_node("research", observed("research", traced_agent_node("research", make_research_node(
             research_sources, research_client_factory,
             source_provider=None if research_tool_calling else research_retriever,
             tool_calling=research_tool_calling,
             tool_retriever=research_retriever if research_tool_calling else None,
             retrieval_fallback=research_tool_calling,
         ))))
-        builder.add_node("modification", observed("modification", _traced("modification", make_modification_node(
+        builder.add_node("modification", observed("modification", traced_agent_node("modification", make_modification_node(
             modification_client_factory,
         ))))
         builder.add_edge(START, "baseline")

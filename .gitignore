@@ -46,3 +46,6 @@ tmp/
 chroma/
 chroma_db/
 vector_store/
+
+# Local Claude Code settings
+.claude/

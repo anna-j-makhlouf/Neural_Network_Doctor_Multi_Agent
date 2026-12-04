@@ -363,6 +363,19 @@ def make_source_model(seed: int = SEED, preset: str = "slow") -> tf.keras.Sequen
     return model
 
 
+def stages_produced_experiment(state: DoctorState) -> bool:
+    """True when diagnosis, research and a proposal led to a measured experiment.
+
+    The latest round may legitimately end with no proposals (the Modification
+    agent found nothing worth testing), so earlier attempts count as well.
+    """
+    return bool(
+        state.diagnosis_findings and state.research_evidence
+        and (state.proposed_modifications or state.attempted_modifications)
+        and state.experiment_history
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -632,8 +645,7 @@ def main() -> int:
         and not any(error.startswith("Evaluation:") for error in state.errors)
     )
     workflow_completed = bool(
-        state.diagnosis_findings and state.research_evidence and state.proposed_modifications
-        and state.experiment_history and evaluation_ok and not blocking_errors(state)
+        stages_produced_experiment(state) and evaluation_ok and not blocking_errors(state)
     )
     payload = {
         "run_id": output_dir.name,
@@ -669,6 +681,7 @@ def main() -> int:
         "api_retries": retry_counter.count,
         "token_usage": meter.token_usage,
         "follow_ups": follow_ups,
+        "data_checks": state.data_checks.model_dump(mode="json") if state.data_checks is not None else None,
         "baseline_details": artifact_details(outcome.baseline_run.model_ref, output_dir)
         if outcome.baseline_run is not None else {},
         "candidate_details": {
@@ -700,7 +713,7 @@ def main() -> int:
     print("Result JSON: " + serialized, flush=True)
     print("Final report:")
     print(portable_paths(state.final_report, Path.cwd()) or "(no report)")
-    if not state.diagnosis_findings or not state.research_evidence or not state.proposed_modifications or not state.experiment_history:
+    if not stages_produced_experiment(state):
         print("INCOMPLETE: one or more live-agent stages did not yield a verified experiment.")
         return 2
     # The Evaluation node preserves verified Python comparisons and supplies a

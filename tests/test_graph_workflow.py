@@ -1,4 +1,4 @@
-"""Tests for the Task 2B placeholder LangGraph workflow."""
+"""DoctorState reducers and the validated invocation boundary, via a placeholder graph."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import ValidationError
 import pytest
 
-from neural_network_doctor.graph import nodes, workflow
+import placeholder_graph as workflow
 from neural_network_doctor.graph.state import (
     DoctorState,
     ExperimentResult,
@@ -42,11 +42,11 @@ def test_graph_stream_runs_every_node_in_order() -> None:
 @pytest.mark.parametrize(
     ("node", "previous_stage", "new_stage", "trace_name"),
     [
-        (nodes.inspection_node, "input", "inspection", "inspection"),
-        (nodes.diagnosis_node, "inspection", "diagnosis", "diagnosis"),
-        (nodes.research_node, "diagnosis", "research", "research"),
-        (nodes.modification_node, "research", "modification", "modification"),
-        (nodes.evaluation_node, "modification", "finished", "evaluation"),
+        (workflow.inspection_node, "input", "inspection", "inspection"),
+        (workflow.diagnosis_node, "inspection", "diagnosis", "diagnosis"),
+        (workflow.research_node, "diagnosis", "research", "research"),
+        (workflow.modification_node, "research", "modification", "modification"),
+        (workflow.evaluation_node, "modification", "finished", "evaluation"),
     ],
 )
 def test_placeholder_nodes_return_only_valid_partial_updates(
@@ -144,9 +144,9 @@ def test_trace_json_round_trip_and_repeated_run_reset() -> None:
 
 
 def test_repeated_placeholder_node_keeps_one_logical_trace_entry() -> None:
-    inspected = DoctorState().with_updates(**nodes.inspection_node(DoctorState()))
-    diagnosed = inspected.with_updates(**nodes.diagnosis_node(inspected))
-    repeated = diagnosed.with_updates(**nodes.diagnosis_node(diagnosed))
+    inspected = DoctorState().with_updates(**workflow.inspection_node(DoctorState()))
+    diagnosed = inspected.with_updates(**workflow.diagnosis_node(inspected))
+    repeated = diagnosed.with_updates(**workflow.diagnosis_node(diagnosed))
     assert [entry.node for entry in repeated.execution_trace] == ["inspection", "diagnosis"]
     assert repeated.execution_trace == diagnosed.execution_trace
 
@@ -219,7 +219,7 @@ def test_invalid_final_node_update_is_rejected_at_output_boundary(monkeypatch) -
     def invalid_evaluation(_state: DoctorState) -> dict[str, object]:
         return {"max_experiments": 0}
 
-    monkeypatch.setattr(workflow.nodes, "evaluation_node", invalid_evaluation)
+    monkeypatch.setattr(workflow, "evaluation_node", invalid_evaluation)
     graph = workflow.build_doctor_graph()
 
     with pytest.raises(ValidationError, match="max_experiments"):
@@ -230,7 +230,7 @@ def test_invalid_intermediate_update_is_rejected_before_next_node(monkeypatch) -
     def invalid_research(_state: DoctorState) -> dict[str, object]:
         return {"current_experiment": 4}
 
-    monkeypatch.setattr(workflow.nodes, "research_node", invalid_research)
+    monkeypatch.setattr(workflow, "research_node", invalid_research)
     graph = workflow.build_doctor_graph()
 
     with pytest.raises(ValidationError, match="current_experiment cannot exceed"):

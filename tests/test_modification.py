@@ -620,3 +620,16 @@ def test_payload_carries_baseline_convergence_and_fixed_epoch_rule() -> None:
     assert json.loads(modification_messages(_state())[1].content)["baseline_convergence"] is None
     assert "you cannot change it" in MODIFICATION_SYSTEM_PROMPT
     assert "baseline_convergence" in MODIFICATION_SYSTEM_PROMPT
+
+
+def test_payload_carries_data_checks_and_scaling_rule() -> None:
+    from neural_network_doctor.agents.modification import MODIFICATION_SYSTEM_PROMPT
+    from neural_network_doctor.graph.state import DataChecks
+
+    checks = DataChecks(validation_size=29, class_count=4, validation_majority_class_share=0.379,
+                        baseline_predicted_class_count=1, baseline_predicts_single_class=True,
+                        feature_abs_max=4254.0, feature_std_ratio=900.0, features_look_unscaled=True)
+    payload = json.loads(modification_messages(_state(data_checks=checks))[1].content)
+    assert payload["data_checks"]["baseline_predicts_single_class"] is True
+    assert payload["data_checks"]["notes"]
+    assert "standardize the" in MODIFICATION_SYSTEM_PROMPT

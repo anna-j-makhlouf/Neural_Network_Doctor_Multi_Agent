@@ -74,6 +74,13 @@ EVIDENCE RULES
   worth trying. 'stalled' means training hardly progressed at all: do not call
   it overfitting or convergence. Use 'overfitting_signal' as supporting
   evidence for overfitting.
+- data_checks are measured by Python on the real data and baseline model.
+  When baseline_predicts_single_class is true, report as CONFIRMED that the
+  model predicts only one class (accuracy equals the majority-class share), and
+  treat flat accuracy as a symptom of that, not as overfitting. Name likely
+  causes as suspected: unscaled features (when features_look_unscaled), too
+  little data, too low a learning rate, or features that carry little signal.
+  Mention that the user should standardize the features when they look unscaled.
 - Do not invent experimental results, claim that a change has improved the
   model, or propose executable modifications. Your task is diagnosis, not
   model editing or evaluation.
@@ -244,6 +251,31 @@ def _series_evidence(history: Any) -> dict[str, object]:
     return result
 
 
+def data_check_evidence(checks: Any) -> dict[str, object] | None:
+    """Measured data facts plus plain-language notes for agents and reports."""
+    if checks is None:
+        return None
+    notes: list[str] = []
+    if checks.baseline_predicts_single_class:
+        notes.append(
+            "The trained baseline predicted the same class for every validation sample, so its "
+            f"validation accuracy equals that class's share ({checks.validation_majority_class_share:.4f}). "
+            "Lower loss alone will not raise accuracy until the model separates classes."
+        )
+    if checks.features_look_unscaled:
+        notes.append(
+            f"Input features look unscaled (largest absolute value {checks.feature_abs_max:.4g}"
+            + (f", per-feature spread ratio {checks.feature_std_ratio:.4g}" if checks.feature_std_ratio else "")
+            + "). Standardizing features is outside the supported model changes; the user must do it."
+        )
+    if checks.validation_size < 50:
+        notes.append(
+            f"The validation split has only {checks.validation_size} samples: one sample changes "
+            f"accuracy by {1 / checks.validation_size:.1%}."
+        )
+    return {**checks.model_dump(mode="json"), "notes": notes}
+
+
 def _bounded_summary(value: str, limit: int) -> tuple[str, bool]:
     return value[:limit], len(value) > limit
 
@@ -307,6 +339,9 @@ def build_diagnosis_evidence(state: DoctorState) -> dict[str, object]:
         for name in ("training_accuracy", "validation_accuracy", "training_loss", "validation_loss")
     ):
         evidence["training_history"] = _series_evidence(history)
+    checks = data_check_evidence(state.data_checks)
+    if checks is not None:
+        evidence["data_checks"] = checks
     if state.attempted_modifications:
         evidence["experiment_feedback"] = {
             "attempts": [item.model_dump(mode="json") for item in state.attempted_modifications[-3:]],

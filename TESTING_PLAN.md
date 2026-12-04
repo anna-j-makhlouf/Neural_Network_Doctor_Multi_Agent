@@ -1,6 +1,13 @@
 
 # AI Neural Network Doctor — Testing Plan
 
+> **Cleanup (2026-12-04):** the early graphs `graph/workflow.py` placeholder,
+> `graph/nodes.py`, `graph/gemini_workflow.py` and `graph/integrated_workflow.py`
+> were removed from the application. The placeholder and one-pass pipeline now
+> live in `tests/placeholder_graph.py` and `tests/agent_chain.py`; the scripts
+> `demo_graph.py`, `demo_gemini.py`, `demo_integrated.py` and `demo_tool_calling.py`
+> were deleted. The application graph is `graph/improvement_loop.py`.
+
 The local browser and restricted upload boundary can be checked without API
 calls using `.venv/bin/python -m pytest tests/test_browser_app.py tests/test_user_inputs.py tests/test_live_runner.py -q`.
 These tests use synthetic fixtures. The uploaded model is a template; baseline

@@ -4,6 +4,13 @@
 > setup guide: see the top-level README.md. Statements here describe the system
 > at the time each task was written and may be superseded.
 
+> **Cleanup (2026-12-04):** the early graphs `graph/workflow.py` placeholder,
+> `graph/nodes.py`, `graph/gemini_workflow.py` and `graph/integrated_workflow.py`
+> were removed from the application. The placeholder and one-pass pipeline now
+> live in `tests/placeholder_graph.py` and `tests/agent_chain.py`; the scripts
+> `demo_graph.py`, `demo_gemini.py`, `demo_integrated.py` and `demo_tool_calling.py`
+> were deleted. The application graph is `graph/improvement_loop.py`.
+
 
 # AI Neural Network Doctor
 

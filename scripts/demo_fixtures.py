@@ -1,11 +1,10 @@
-"""Run both Task 8 integrated workflows offline with mocked agent responses."""
+"""Synthetic state and scripted agent responses shared by offline demos and tests."""
 
 from __future__ import annotations
 
 from unittest.mock import MagicMock
 
 from neural_network_doctor.agents.research import ResearchSource
-from neural_network_doctor.graph.integrated_workflow import invoke_integrated_graph
 from neural_network_doctor.graph.state import (
     DoctorState,
     ExperimentProtocol,
@@ -120,58 +119,3 @@ def mocked_clients() -> tuple[MagicMock, MagicMock, MagicMock, MagicMock]:
     for client, response in zip(clients, responses):
         client.with_structured_output.return_value.invoke.return_value = response
     return clients  # type: ignore[return-value]
-
-
-def run_scenario(*, with_history: bool) -> bool:
-    """Run one fixed graph sequence and verify the expected model-call pattern."""
-    clients = mocked_clients()
-    state = synthetic_state(with_history=with_history)
-    label = "pre-existing history" if with_history else "no experiment history"
-    print(f"\nScenario: {label}")
-    result = invoke_integrated_graph(
-        state,
-        research_sources=DEMO_SOURCES,
-        diagnosis_client_factory=lambda: clients[0],
-        research_client_factory=lambda: clients[1],
-        modification_client_factory=lambda: clients[2],
-        evaluation_client_factory=lambda: clients[3],
-    )
-    for entry in result.execution_trace:
-        print(f"  {entry.node}: {entry.note}")
-    print(f"  Diagnosis findings: {len(result.diagnosis_findings)}")
-    print(f"  Research recommendations: {len(result.research_evidence)}")
-    for evidence in result.research_evidence:
-        print(f"  Supplied research source: {evidence.source}")
-    print(f"  Experimental proposals: {len(result.proposed_modifications)}")
-    print(f"  Recorded completed experiments: {len(result.experiment_history)}")
-    print(f"  Evaluation decision: {result.evaluation_decision}")
-    if result.evaluation_summary:
-        print(f"  Evaluation summary: {result.evaluation_summary}")
-    for warning in result.warnings:
-        print(f"  Warning: {warning}")
-    for error in result.errors:
-        print(f"  Error: {error}")
-    calls = tuple(client.with_structured_output.return_value.invoke.call_count for client in clients)
-    expected = (1, 1, 1, 1 if with_history else 0)
-    print(f"  Mocked Gemini calls (diagnosis, research, modification, evaluation): {calls}")
-    if calls != expected or result.errors or len(result.proposed_modifications) != 1:
-        return False
-    if with_history:
-        return len(result.experiment_history) == 1 and result.evaluation_decision == "continue"
-    return not result.experiment_history and result.evaluation_decision is None
-
-
-def main() -> int:
-    print("Task 8 offline integrated demo: all Gemini clients are mocked.")
-    print("All metrics and model references are synthetic; no model is loaded or trained.")
-    print("Research excerpts are manually supplied, not retrieved from RAG.")
-    print("Any completed experiment history was supplied before this invocation.")
-    print("It is independent of the modification proposed in this invocation.")
-    success = run_scenario(with_history=True)
-    success = run_scenario(with_history=False) and success
-    print("\nOffline integrated demo succeeded." if success else "\nOffline integrated demo failed.")
-    return 0 if success else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

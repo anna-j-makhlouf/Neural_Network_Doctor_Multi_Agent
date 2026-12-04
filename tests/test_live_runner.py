@@ -299,3 +299,26 @@ def test_event_log_is_optional_and_never_raises(tmp_path) -> None:
     log = EventLog(tmp_path / "events.jsonl")
     log.write("llm_call", kind="field named like the event kind", value=object())  # never raises
     assert (tmp_path / "events.jsonl").read_text().count("llm_call") == 1
+
+
+def test_run_with_an_empty_final_round_still_counts_as_complete() -> None:
+    from scripts.live_doctor_4_agents import stages_produced_experiment
+    from neural_network_doctor.graph.state import (
+        AttemptedModification, DiagnosisFinding, DoctorState, ExperimentResult,
+        ModificationProposal, ResearchEvidence,
+    )
+    from neural_network_doctor.utils.metrics import StandardMetrics
+
+    proposal = ModificationProposal(kind="learning_rate", parameters={"value": 0.01},
+                                    rationale="Test.", research_evidence_index=0)
+    state = DoctorState(
+        diagnosis_findings=[DiagnosisFinding(issue="Slow.", evidence="Loss still falling.")],
+        research_evidence=[ResearchEvidence(source="kb", recommendation="For Slow.: try it.")],
+        proposed_modifications=[],  # second round: the agent proposed nothing more
+        attempted_modifications=[AttemptedModification(experiment_number=1, proposal=proposal, status="completed")],
+        current_experiment=1,
+        experiment_history=[ExperimentResult(experiment_number=1,
+                                             validation_metrics=StandardMetrics(validation_accuracy=0.9))],
+    )
+    assert stages_produced_experiment(state) is True
+    assert stages_produced_experiment(state.with_updates(attempted_modifications=[], experiment_history=[])) is False

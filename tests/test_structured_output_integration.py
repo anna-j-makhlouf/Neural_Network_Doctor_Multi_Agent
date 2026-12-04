@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from scripts.demo_integrated import DEMO_SOURCES, mocked_clients, synthetic_state
+from scripts.demo_fixtures import DEMO_SOURCES, mocked_clients, synthetic_state
 
-from neural_network_doctor.graph.integrated_workflow import invoke_integrated_graph
+from agent_chain import invoke_integrated_graph
 from neural_network_doctor.graph.state import DoctorState
 
 

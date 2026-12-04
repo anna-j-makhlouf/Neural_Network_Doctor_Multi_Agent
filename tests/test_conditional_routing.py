@@ -10,7 +10,7 @@ from neural_network_doctor.agents.research import ResearchSource
 from neural_network_doctor.graph.conditional_routing import (
     build_conditional_routing_graph, decide_next_route, invoke_conditional_routing_graph,
 )
-from neural_network_doctor.graph.integrated_workflow import invoke_integrated_graph
+from agent_chain import invoke_integrated_graph
 from neural_network_doctor.graph.state import (
     DiagnosisFinding, DoctorState, ExperimentProtocol, ExperimentResult,
     FailedExperiment, ModificationProposal, OptimizationObjective, ResearchEvidence,
@@ -248,3 +248,12 @@ def test_integrated_opt_in_runs_four_agents_then_continue_edge() -> None:
     ]
     assert result.current_experiment == initial.current_experiment
     assert result.experiment_history == initial.experiment_history
+
+
+def test_deliberately_empty_proposals_after_an_experiment_get_a_clear_reason() -> None:
+    initial = _evaluated().with_updates(
+        proposed_modifications=[], modification_summary="No further change is worth testing.",
+    )
+    result = invoke_conditional_routing_graph(initial)
+    assert result.routing_decision == "finish"
+    assert result.routing_reason == "the Modification agent found no further experiment worth testing"

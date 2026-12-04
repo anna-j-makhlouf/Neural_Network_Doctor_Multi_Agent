@@ -124,7 +124,10 @@ The epoch budget (default 10) is the same for the baseline and every candidate,
 so comparisons stay fair; agents cannot change it. Python checks whether the
 baseline was still learning when training ended (or had stalled) and gives that
 to the agents; if it had not converged, the final report recommends re-running
-with more epochs.
+with more epochs. After baseline training Python also measures whether the
+model predicts only one class (accuracy stuck at the most common class's share)
+and whether the input features look unscaled; agents get these facts, and the
+report tells you to standardize the features, which no agent change can do.
 
 Each run writes `artifacts/live_doctor_runs/<run_id>/` (models, metadata,
 `run_summary.json`). Abridged real output from live runs on 2026-12-04:
@@ -158,7 +161,7 @@ investigations can be reopened without training or API calls.
 ## Tests
 
 ```bash
-python -m pytest -q          # 972 offline tests, ~2 minutes on CPU, no API calls
+python -m pytest -q          # 966 offline tests, ~2 minutes on CPU, no API calls
 ```
 
 Routine tests use scripted LLM responses and tiny real Keras models. An opt-in
@@ -202,11 +205,13 @@ scripts/live_doctor_4_agents.py   Live runner: metering, message printing, follo
 scripts/demo_*.py           Small offline demonstrations of individual components
 src/neural_network_doctor/
   agents/                   Prompts, Pydantic schemas and validation for each agent
-  graph/                    State, improvement loop, routing, follow-up, memory, inspection
+  graph/                    State, improvement loop (the application graph), follow-up,
+                            routing, memory, inspection; *_workflow.py hold each agent's node
   tools/                    LangChain tools, Keras inspection/modification/training, input safety
   rag/                      Documents, embeddings, Chroma store, retrieval; knowledge_base/*.json
   utils/                    Gemini client (retries, pacing), API error sanitizing, metrics
-tests/                      Offline pytest suite
+tests/                      Offline pytest suite (agent_chain.py and placeholder_graph.py
+                            are test-only harness graphs)
 docs/development_history.md Archived task-by-task development notes
 ```
 

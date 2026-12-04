@@ -21,9 +21,9 @@ from neural_network_doctor.graph.evaluation_workflow import invoke_evaluation_gr
 from neural_network_doctor.graph.state import DoctorState
 
 if __package__:
-    from scripts.demo_integrated import DEMO_SOURCES, mocked_clients, synthetic_state
+    from scripts.demo_fixtures import DEMO_SOURCES, mocked_clients, synthetic_state
 else:
-    from demo_integrated import DEMO_SOURCES, mocked_clients, synthetic_state
+    from demo_fixtures import DEMO_SOURCES, mocked_clients, synthetic_state
 
 
 def main() -> int:

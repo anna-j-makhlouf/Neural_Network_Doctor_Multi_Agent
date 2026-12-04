@@ -72,6 +72,8 @@ def routing_choice(state: DoctorState) -> tuple[Route, str]:
         or not state.diagnosis_findings or not state.research_evidence
     ):
         return "finish", "required model, objective, or grounding evidence is missing"
+    if not state.proposed_modifications and state.modification_summary is not None and state.experiment_history:
+        return "finish", "the Modification agent found no further experiment worth testing"
     if not _usable_proposal(state):
         return "finish", "no usable validated modification proposal is available"
     if state.current_experiment == 0:
