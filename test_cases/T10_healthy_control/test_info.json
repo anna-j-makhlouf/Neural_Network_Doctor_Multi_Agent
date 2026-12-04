@@ -1,0 +1,23 @@
+{
+  "test": "T10_healthy_control",
+  "expected_issue": "No deliberately introduced defect",
+  "samples": 5000,
+  "features": 784,
+  "classes": 10,
+  "hidden_layers": [
+    128,
+    64
+  ],
+  "activation": "relu",
+  "initializer": "glorot_uniform",
+  "dropout": 0.1,
+  "learning_rate": 0.001,
+  "parameters": 109386,
+  "recommended_epochs": 20,
+  "recommended_batch_size": 32,
+  "recommended_max_experiments": 2,
+  "recommended_seed": 42,
+  "objective": "validation_accuracy",
+  "feature_min": 0.0,
+  "feature_max": 1.0
+}

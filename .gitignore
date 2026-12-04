@@ -27,6 +27,8 @@ dist/
 
 # Generated models and checkpoints
 *.keras
+# ...except the small, untrained test-case templates shipped in test_cases/
+!test_cases/*/model.keras
 *.h5
 *.hdf5
 *.ckpt

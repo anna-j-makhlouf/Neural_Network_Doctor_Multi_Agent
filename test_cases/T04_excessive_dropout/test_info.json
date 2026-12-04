@@ -1,0 +1,23 @@
+{
+  "test": "T04_excessive_dropout",
+  "expected_issue": "Excessive regularization and underfitting",
+  "samples": 1797,
+  "features": 64,
+  "classes": 10,
+  "hidden_layers": [
+    64,
+    32
+  ],
+  "activation": "relu",
+  "initializer": "glorot_uniform",
+  "dropout": 0.85,
+  "learning_rate": 0.001,
+  "parameters": 6570,
+  "recommended_epochs": 20,
+  "recommended_batch_size": 32,
+  "recommended_max_experiments": 2,
+  "recommended_seed": 42,
+  "objective": "validation_accuracy",
+  "feature_min": 0.0,
+  "feature_max": 1.0
+}

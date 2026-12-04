@@ -148,6 +148,12 @@ Final held-out test metrics: {'accuracy': 0.9111, 'loss': 0.2703}
 COMPLETE: all four Gemini agents produced validated results and real candidate training completed.
 ```
 
+**Ready-made test cases:** `test_cases/T01…T10` contain ten flawed (and one healthy)
+models with datasets: low/high learning rate, underfitting, excessive dropout,
+unscaled inputs, single-class collapse and more. Upload one in the browser or pass
+`--model-file`/`--dataset-file`; see `test_cases/README.md` for expected issues
+and recorded results.
+
 **Browser interface** (same runner, started in the background):
 
 ```bash
@@ -161,7 +167,7 @@ investigations can be reopened without training or API calls.
 ## Tests
 
 ```bash
-python -m pytest -q          # 937 offline tests, ~2 minutes on CPU, no API calls
+python -m pytest -q          # 948 offline tests, ~2 minutes on CPU, no API calls
 ```
 
 Routine tests use scripted LLM responses and tiny real Keras models. An opt-in
@@ -210,6 +216,7 @@ src/neural_network_doctor/
   tools/                    LangChain tools, Keras inspection/modification/training, input safety
   rag/                      Documents, embeddings, Chroma store, retrieval; knowledge_base/*.json
   utils/                    Gemini client (retries, pacing), API error sanitizing, metrics
+test_cases/                 T01–T10 upload test cases (model + data + expected issue, recorded results)
 tests/                      Offline pytest suite (agent_chain.py and placeholder_graph.py
                             are test-only harness graphs)
 docs/                       Development plan, testing plan, logs and archived task notes

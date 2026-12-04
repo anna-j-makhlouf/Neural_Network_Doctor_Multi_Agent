@@ -1,0 +1,23 @@
+{
+  "test": "T07_breast_cancer_unscaled",
+  "expected_issue": "Features on substantially different scales",
+  "samples": 569,
+  "features": 30,
+  "classes": 2,
+  "hidden_layers": [
+    64,
+    32
+  ],
+  "activation": "sigmoid",
+  "initializer": "glorot_uniform",
+  "dropout": 0.0,
+  "learning_rate": 0.001,
+  "parameters": 4130,
+  "recommended_epochs": 15,
+  "recommended_batch_size": 32,
+  "recommended_max_experiments": 2,
+  "recommended_seed": 42,
+  "objective": "validation_accuracy",
+  "feature_min": 0.0,
+  "feature_max": 4254.0
+}

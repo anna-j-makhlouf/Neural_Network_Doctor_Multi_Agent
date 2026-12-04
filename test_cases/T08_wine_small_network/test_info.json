@@ -1,0 +1,23 @@
+{
+  "test": "T08_wine_small_network",
+  "expected_issue": "Limited model capacity or insufficient convergence",
+  "samples": 178,
+  "features": 13,
+  "classes": 3,
+  "hidden_layers": [
+    2,
+    2
+  ],
+  "activation": "relu",
+  "initializer": "glorot_uniform",
+  "dropout": 0.0,
+  "learning_rate": 0.001,
+  "parameters": 43,
+  "recommended_epochs": 20,
+  "recommended_batch_size": 32,
+  "recommended_max_experiments": 2,
+  "recommended_seed": 42,
+  "objective": "validation_accuracy",
+  "feature_min": 0.06399999558925629,
+  "feature_max": 1.0160000324249268
+}
