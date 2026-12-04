@@ -103,3 +103,17 @@ def test_data_checks_survive_checkpoint_serialization() -> None:
     assert ("neural_network_doctor.graph.state", "DataChecks") in _state_model_types()
     state = DoctorState(data_checks=_checks())
     assert DoctorState.model_validate_json(state.model_dump_json()) == state
+
+
+def test_zero_one_data_with_near_constant_columns_is_not_called_unscaled() -> None:
+    # Like digits pixels / 16: values in [0, 1], some columns almost always 0
+    # (spread ratio far above 50) -- regression for a false "unscaled" warning.
+    rng = np.random.default_rng(0)
+    features = rng.uniform(0, 1, size=(120, 4)).astype("float32")
+    features[:, 3] = 0.0
+    features[:3, 3] = 0.01
+    labels = np.repeat(np.arange(3), 40)
+    data = prepare_training_data(features, labels, seed=1, dataset_ref="fixture")
+    checks = measure_data_checks(_model(4, 3), data)
+    assert checks.feature_abs_max <= 1.0 and checks.feature_std_ratio > 50
+    assert checks.features_look_unscaled is False

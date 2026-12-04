@@ -161,7 +161,7 @@ investigations can be reopened without training or API calls.
 ## Tests
 
 ```bash
-python -m pytest -q          # 930 offline tests, ~2 minutes on CPU, no API calls
+python -m pytest -q          # 937 offline tests, ~2 minutes on CPU, no API calls
 ```
 
 Routine tests use scripted LLM responses and tiny real Keras models. An opt-in

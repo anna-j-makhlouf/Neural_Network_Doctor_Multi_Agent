@@ -2,11 +2,16 @@
 maxUploadSize = 64
 address = "127.0.0.1"
 
+[client]
+toolbarMode = "viewer"
+
 [browser]
 gatherUsageStats = false
 
 [theme]
-primaryColor = "#167c99"
-backgroundColor = "#f7f9fb"
-secondaryBackgroundColor = "#eaf1f4"
-textColor = "#173345"
+base = "dark"
+primaryColor = "#ef8a3c"
+backgroundColor = "#17181b"
+secondaryBackgroundColor = "#202125"
+textColor = "#e7e7ea"
+font = "sans serif"

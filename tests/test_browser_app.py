@@ -370,3 +370,39 @@ def test_crashed_runner_shows_redacted_error_tail(monkeypatch) -> None:
             break
     assert "Expanded RAG collection is empty" in logged
     assert "AIzaSy" not in logged and "[REDACTED]" in logged
+
+
+def test_saved_investigations_can_be_deleted_only_after_confirmation(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(gemini, "load_gemini_config", lambda: object())
+    script = tmp_path / "app.py"
+    script.write_text((Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8"), encoding="utf-8")
+    root = tmp_path / "artifacts" / "live_doctor_runs"
+    for run_id, name in (("aaaaaaaaaaaa", "Keep me"), ("bbbbbbbbbbbb", "Delete me")):
+        directory = root / run_id
+        directory.mkdir(parents=True)
+        (directory / "run_summary.json").write_text(json.dumps({
+            "run_id": run_id, "run_name": name, "workflow_completed": True,
+            "configuration": {"seed": 42, "epochs": 5, "batch_size": 32},
+            "objective": {"metric_name": "validation_accuracy", "direction": "maximize"},
+            "baseline_accuracy": 0.6, "baseline_score": 0.6, "baseline_details": {},
+            "candidate_details": {}, "experiments": [], "failed_experiments": [],
+            "diagnoses": [], "research": [], "proposals": [], "tool_trace": [],
+            "errors": [], "best_model": None, "stop_reason": "fixture",
+        }), encoding="utf-8")
+    (root / "cccccccccccc").mkdir()                       # rejected upload: no summary
+    outside = tmp_path / "artifacts" / "keep.txt"
+    outside.write_text("not a run")
+    app = AppTest.from_file(str(script), default_timeout=30)
+    app.run()
+    next(item for item in app.radio if item.label == "Navigate").set_value("Saved investigations").run()
+    picker = next(item for item in app.multiselect if item.label == "Investigations to delete")
+    picker.set_value(["bbbbbbbbbbbb"]).run()
+    delete = next(button for button in app.button if button.label == "Delete selected")
+    assert delete.disabled                                 # nothing happens without confirmation
+    next(box for box in app.checkbox if box.label.startswith("Also remove 1 folder")).check().run()
+    next(box for box in app.checkbox if box.label.startswith("Yes, permanently delete 2")).check().run()
+    next(button for button in app.button if button.label == "Delete selected").click().run()
+    assert not app.exception
+    assert (root / "aaaaaaaaaaaa").is_dir() and outside.is_file()
+    assert not (root / "bbbbbbbbbbbb").exists() and not (root / "cccccccccccc").exists()
+    assert any("Deleted 2 item(s)." in item.value for item in app.success)

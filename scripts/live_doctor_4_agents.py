@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 import logging
 import math
 import os
@@ -400,6 +401,7 @@ def main() -> int:
     parser.add_argument("--follow-up", action="append", default=[], metavar="QUESTION",
                         help="After the investigation, ask a question on the same checkpointed thread "
                              f"(repeatable, at most {MAX_CLI_FOLLOWUPS}; one Gemini call each).")
+    parser.add_argument("--name", help="Optional readable investigation name (at most 60 characters).")
     parser.add_argument("--max-wall-seconds", type=int, default=1200,
                         help="Stop starting new agent/training steps after this many seconds (60-7200).")
     args = parser.parse_args()
@@ -411,6 +413,10 @@ def main() -> int:
         parser.error("seed must be nonnegative, epochs 1–20, and batch size 1–256")
     if args.run_id is not None and not re.fullmatch(r"[0-9a-f]{12,32}", args.run_id):
         parser.error("run ID must contain 12–32 lowercase hexadecimal characters")
+    if args.name is not None:
+        args.name = " ".join(args.name.split())[:60] or None
+        if args.name is not None and any(ord(char) < 32 or ord(char) == 127 for char in args.name):
+            parser.error("--name must not contain control characters")
     if (args.model_file is None) != (args.dataset_file is None):
         parser.error("model and dataset files must be supplied together")
     if not args.live:
@@ -662,6 +668,8 @@ def main() -> int:
     )
     payload = {
         "run_id": output_dir.name,
+        "run_name": args.name,
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "workflow_completed": workflow_completed,
         "configuration": {"seed": args.seed, "epochs": args.epochs, "batch_size": args.batch_size,
                           "max_experiments": args.max_experiments, "max_invocations": invocation_limit,

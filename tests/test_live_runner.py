@@ -199,7 +199,7 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
     client.invoke.return_value = AIMessage(content="One learning-rate candidate was measured.")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--live", "--epochs", "1", "--inspect-execution",
-                                     "--follow-up", "Which change was tested?"])
+                                     "--follow-up", "Which change was tested?", "--name", "  Offline   fixture run "])
     monkeypatch.setenv("GEMINI_MAX_RETRIES", "0")
     monkeypatch.setenv("DOCTOR_VALIDATION_DEBUG", "0")
     monkeypatch.setattr(runner, "load_gemini_config", lambda: SimpleNamespace(model="offline-fixture"))
@@ -211,6 +211,8 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
     output = capsys.readouterr().out
     result = json.loads(next(line.removeprefix("Result JSON: ") for line in output.splitlines() if line.startswith("Result JSON: ")))
     assert result["api_attempts"] == 7  # 6 investigation calls + 1 follow-up (scripted mocks).
+    assert result["run_name"] == "Offline fixture run"   # whitespace normalised
+    assert result["created_at"][:4].isdigit() and "T" in result["created_at"]
     assert result["api_retries"] == 0
     [follow_up] = result["follow_ups"]
     assert follow_up["answer"] == "One learning-rate candidate was measured."

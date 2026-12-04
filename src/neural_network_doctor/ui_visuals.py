@@ -14,18 +14,18 @@ def workflow_dot(lines: list[str]) -> str:
               ('research', 'Research'), ('modification', 'Modification'),
               ('experiment', 'Experiment tool'), ('evaluation', 'Evaluation'), ('routing', 'Continue or stop')]
     graph = ['digraph workflow {', 'graph [rankdir=LR, bgcolor="transparent", pad="0.1"];',
-             'node [shape=box, style="rounded,filled", fillcolor="#f0f4f6", color="#a5b7c0", fontcolor="#173345", fontname="Arial"];',
-             'edge [color="#668b9c", arrowsize="0.6"];']
+             'node [shape=box, style="rounded,filled", fillcolor="#26272c", color="#44464e", fontcolor="#e7e7ea", fontname="Arial"];',
+             'edge [color="#6b6d76", fontcolor="#9a9ba3", arrowsize="0.6"];']
     for key, title in stages:
         events = [line for line in lines if line.startswith(f'Event: {key}:')]
         status = ('active' if ': started' in events[-1] else 'completed') if events else 'waiting / unknown'
-        color = {'active': '#cceaff', 'completed': '#d3f5e5', 'waiting / unknown': '#f0f4f6'}[status]
+        color = {'active': '#173247', 'completed': '#17352a', 'waiting / unknown': '#26272c'}[status]
         graph.append(f'{key} [label={_q(title + chr(10) + status)}, fillcolor={_q(color)}];')
     graph.extend(['baseline -> diagnosis -> research -> modification -> experiment -> evaluation -> routing;',
                   'routing -> diagnosis [style=dashed, label="continue", constraint=false];',
-                  'best [label="Selected model", fillcolor="#d3f5e5"];',
+                  'best [label="Selected model", fillcolor="#3b2a1a", color="#ef8a3c"];',
                   'routing -> best [label="stop"];',
-                  'knowledge [label="Local knowledge + ChromaDB", fillcolor="#e2f4f2"];',
+                  'knowledge [label="Local knowledge + ChromaDB", fillcolor="#2b2433", color="#f2a3d6"];',
                   'knowledge -> research [style=dashed];', '}'])
     return '\n'.join(graph)
 
@@ -56,11 +56,11 @@ def architecture_dot(summary: str, baseline: list[str] | None = None) -> str | N
     if not layers:
         return None
     lines = ['digraph architecture {', 'graph [rankdir=TB, bgcolor="transparent", pad="0.1", nodesep="0.2", ranksep="0.3"];',
-             'node [shape=box, style="rounded,filled", color="#8ba6ba", fillcolor="#edf5f8", fontcolor="#132d40", fontname="Arial", margin="0.16,0.10"];',
-             'edge [color="#7392a4", arrowsize="0.6"];']
+             'node [shape=box, style="rounded,filled", color="#44464e", fillcolor="#26272c", fontcolor="#e7e7ea", fontname="Arial", margin="0.16,0.10"];',
+             'edge [color="#6b6d76", arrowsize="0.6"];']
     for index, layer in enumerate(layers):
         changed = baseline is not None and (index >= len(baseline) or layer != baseline[index])
-        color = '#cff5e7' if changed else '#edf5f8'
+        color = '#3b2a1a' if changed else '#26272c'
         lines.append(f'n{index} [label={_q(layer)}, fillcolor={_q(color)}];')
         if index:
             lines.append(f'n{index-1} -> n{index};')
@@ -80,8 +80,8 @@ def lineage_dot(result: dict, baseline_ref: str | None) -> str:
     if best and best == baseline_ref:
         base_label += '\nSELECTED BEST'
     lines = ['digraph lineage {', 'graph [rankdir=LR, bgcolor="transparent", pad="0.2", nodesep="0.35", ranksep="0.5"];',
-             'node [shape=box, style="rounded,filled", fontname="Arial", color="#9eafba", fillcolor="#f1f5f6", fontcolor="#203647", margin="0.15,0.12"];',
-             'edge [color="#7695a4", arrowsize="0.7"];', f'baseline [label={_q(base_label)}];']
+             'node [shape=box, style="rounded,filled", fontname="Arial", color="#44464e", fillcolor="#26272c", fontcolor="#e7e7ea", margin="0.15,0.12"];',
+             'edge [color="#6b6d76", fontcolor="#9a9ba3", arrowsize="0.7"];', f'baseline [label={_q(base_label)}];']
     scores = {baseline_ref: base_score} if baseline_ref else {}
     scores.update({item.get('model_ref'): item.get('validation_metrics', {}).get(metric) for item in result.get('experiments', []) if item.get('model_ref')})
     for item in result.get('experiments', []):
@@ -99,7 +99,7 @@ def lineage_dot(result: dict, baseline_ref: str | None) -> str:
             label += '\n' + ('improved vs parent' if improved else 'no improvement vs parent')
         if item.get('model_ref') == best and best:
             label += '\nSELECTED BEST'
-        color = '#cff5e7' if item.get('model_ref') == best and best else '#e5f1fc'
+        color = '#3b2a1a' if item.get('model_ref') == best and best else '#1d2a3a'
         lines.append(f'{node} [label={_q(label)}, fillcolor={_q(color)}];')
         if parent in refs:
             lines.append(f'{refs[parent]} -> {node};')
@@ -109,5 +109,5 @@ def lineage_dot(result: dict, baseline_ref: str | None) -> str:
     for failure in result.get('failed_experiments', []):
         number = failure['experiment_number']
         label = f"Experiment {number}\nFailed · no measured score"
-        lines.append(f'f{number} [label={_q(label)}, fillcolor="#fae6e5"];')
+        lines.append(f'f{number} [label={_q(label)}, fillcolor="#3a1f1f"];')
     return '\n'.join([*lines, '}'])
