@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import warnings
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -15,8 +17,8 @@ from pydantic import SecretStr, ValidationError
 import pytest
 
 from neural_network_doctor.agents.diagnosis import (
-    MAX_HISTORY_VALUES, DiagnosisReport, build_diagnosis_evidence,
-    has_diagnostic_measurements, validate_diagnosis_report,
+    DIAGNOSIS_SYSTEM_PROMPT, MAX_HISTORY_VALUES, DiagnosisReport, build_diagnosis_evidence,
+    convergence_assessment, has_diagnostic_measurements, validate_diagnosis_report,
 )
 from neural_network_doctor.graph.diagnosis_workflow import (
     DIAGNOSIS_ERROR_PREFIX, INSUFFICIENT_EVIDENCE,
@@ -25,6 +27,14 @@ from neural_network_doctor.graph.diagnosis_workflow import (
 from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState, OptimizationObjective
 from neural_network_doctor.utils.gemini import GeminiConfig, GeminiConfigurationError, create_gemini_client
 from neural_network_doctor.utils.metrics import MetricHistory, StandardMetrics
+
+
+@contextmanager
+def _no_sampling_warning():
+    """Fail if the request builder warns (e.g. about ignored temperature)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        yield
 
 
 def _client(response: object = None, error: Exception | None = None) -> MagicMock:
@@ -252,7 +262,7 @@ def test_installed_gemini_client_prepares_schema_and_token_limit_offline() -> No
     bound = runnable.steps[0]
     # BaseChatModel consumes this LangSmith metadata before request preparation.
     request_params = {key: value for key, value in bound.kwargs.items() if key != "ls_structured_output_format"}
-    with pytest.warns(UserWarning, match="fixed sampling defaults"):
+    with _no_sampling_warning():
         request = client._prepare_request(
             [HumanMessage(content="Offline schema check")],
             max_output_tokens=512, **request_params,
@@ -456,3 +466,71 @@ def test_isolated_graph_keeps_placeholder_graph_separate() -> None:
     graph = build_diagnosis_graph(lambda: _client({"findings": [], "summary": "No claim."}))
     assert "diagnosis_agent" in graph.get_graph().nodes
     assert "research" not in graph.get_graph().nodes
+
+
+# Training-loss series below are from real user-upload runs on 2026-12-04.
+def test_convergence_flags_run_still_learning_when_budget_ended() -> None:
+    history = MetricHistory(
+        training_accuracy=[0.30, 0.45, 0.60, 0.70, 0.79],
+        validation_accuracy=[0.375, 0.525, 0.65, 0.65, 0.675],
+        training_loss=[2.272, 2.023, 1.816, 1.593, 1.347],
+        validation_loss=[2.2, 2.0, 1.8, 1.65, 1.55],
+    )
+    result = convergence_assessment(history)
+    assert result["status"] == "not_converged"
+    assert result["training_loss_still_falling"] is True
+    assert result["training_loss_relative_drop_last_epoch"] == pytest.approx((1.593 - 1.347) / 1.593)
+    evidence = build_diagnosis_evidence(DoctorState(training_history=history))
+    assert evidence["training_history"]["observations"]["convergence"] == result
+
+
+def test_convergence_reports_overfitting_signal_when_validation_loss_rises() -> None:
+    history = MetricHistory(
+        training_loss=[2.25, 1.81, 1.54, 1.24, 0.91],
+        validation_loss=[0.689, 0.663, 0.652, 0.656, 0.669],
+    )
+    assert convergence_assessment(history)["status"] == "overfitting_signal"
+
+
+def test_convergence_no_clear_signal_when_training_levelled_off() -> None:
+    history = MetricHistory(
+        training_loss=[0.330, 0.238, 0.155, 0.126, 0.1226],
+        validation_loss=[0.309, 0.115, 0.090, 0.078, 0.0695],
+    )
+    result = convergence_assessment(history)
+    assert result["status"] == "no_clear_signal"
+    assert result["training_loss_still_falling"] is False
+
+
+@pytest.mark.parametrize("history", [
+    None,
+    MetricHistory(training_accuracy=[0.5, 0.6]),
+    MetricHistory(training_loss=[0.5]),
+    MetricHistory(training_loss=[0.0, 0.0]),
+])
+def test_convergence_is_absent_without_a_usable_training_loss_series(history) -> None:
+    assert convergence_assessment(history) is None
+
+
+def test_diagnosis_prompt_forbids_calling_an_unconverged_gap_overfitting() -> None:
+    assert "not_converged" in DIAGNOSIS_SYSTEM_PROMPT
+    assert "do NOT call a" in DIAGNOSIS_SYSTEM_PROMPT
+
+
+def test_convergence_reports_stalled_when_loss_barely_moves() -> None:
+    # Real 2026-12-04 run of the "slow" digits preset (learning rate 1e-5).
+    history = MetricHistory(
+        training_loss=[2.307, 2.305, 2.302, 2.300, 2.298],
+        validation_loss=[2.319, 2.317, 2.315, 2.312, 2.310],
+    )
+    result = convergence_assessment(history)
+    assert result["status"] == "stalled"
+    assert result["training_loss_relative_drop_whole_run"] == pytest.approx((2.307 - 2.298) / 2.307)
+    assert "'stalled'" in DIAGNOSIS_SYSTEM_PROMPT
+
+
+def test_convergence_still_learning_at_about_five_percent_per_epoch() -> None:
+    # "regularized" digits preset, 5 epochs: steady ~5% drops are still learning.
+    history = MetricHistory(training_loss=[2.347, 2.242, 2.176, 2.074, 1.973],
+                            validation_loss=[2.30, 2.21, 2.13, 2.05, 1.96])
+    assert convergence_assessment(history)["status"] == "not_converged"

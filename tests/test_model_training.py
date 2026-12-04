@@ -366,3 +366,34 @@ def test_training_configuration_rejects_unsafe_values(field: str, value: object)
     with pytest.raises(ValidationError):
         TrainingConfig.model_validate(payload)
 
+
+
+def test_early_stopping_status_reads_keras_stopped_epoch() -> None:
+    from neural_network_doctor.tools.model_training import early_stopping_status
+
+    assert early_stopping_status((), 5) is None
+    idle = tf.keras.callbacks.EarlyStopping(patience=5, restore_best_weights=True)
+    idle.best_epoch, idle.best_weights = 4, ["weights"]  # best epoch was the last of 5
+    assert early_stopping_status((idle,), 5)["had_effect"] is False
+
+    stopped = tf.keras.callbacks.EarlyStopping(patience=1)
+    stopped.stopped_epoch, stopped.best_epoch = 3, 2  # Keras sets these (0-based)
+    status = early_stopping_status((stopped,), 4)
+    assert status["triggered"] is True and status["stopped_after_epoch"] == 4
+    assert status["had_effect"] is True
+
+
+def test_restoring_an_earlier_epoch_counts_as_an_effect_without_stopping() -> None:
+    """Keras 3 restores best weights at train end even when it never stops (live
+    run 944dcd39fdca: patience 2 over 5 epochs restored the epoch-4 peak)."""
+    from neural_network_doctor.tools.model_training import early_stopping_status
+
+    callback = tf.keras.callbacks.EarlyStopping(patience=2, restore_best_weights=True)
+    callback.best_epoch, callback.best_weights = 3, ["weights"]
+    status = early_stopping_status((callback,), 5)
+    assert status["triggered"] is False
+    assert status["restored_earlier_weights"] is True and status["had_effect"] is True
+    assert status["best_epoch"] == 4
+    no_restore = tf.keras.callbacks.EarlyStopping(patience=2, restore_best_weights=False)
+    no_restore.best_epoch = 3
+    assert early_stopping_status((no_restore,), 5)["had_effect"] is False

@@ -69,3 +69,12 @@ class DiagnosisRetriever:
         return retrieve_research_sources(
             state, self.store, top_k=self.top_k, max_distance=self.max_distance,
         )
+
+    def retrieve(self, state: DoctorState, query: str) -> tuple[ResearchSource, ...]:
+        """Search with a query phrased by the Research Agent (same k and threshold).
+
+        Without diagnosis findings nothing is retrieved, as for the state query.
+        """
+        if not state.diagnosis_findings:
+            return ()
+        return self.store.search(query, top_k=self.top_k, max_distance=self.max_distance)

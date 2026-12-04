@@ -94,6 +94,38 @@ class TrainingRun:
     deterministic: bool
     elapsed_seconds: float
     model_ref: str
+    # None when no EarlyStopping callback ran; otherwise whether it actually
+    # stopped training early (a callback that never fires tests nothing).
+    early_stopping: dict[str, object] | None = None
+
+
+def early_stopping_status(
+    callbacks: tuple[tf.keras.callbacks.Callback, ...], epochs_completed: int,
+) -> dict[str, object] | None:
+    """Read Keras's own record of what EarlyStopping did during fit.
+
+    Keras 3 changes the result in two ways: it stops training early
+    (``stopped_epoch > 0``), and with ``restore_best_weights`` it restores the
+    best epoch's weights at the end of training *even if it never stopped*.
+    ``had_effect`` is False only when neither happened, i.e. the trained model
+    is identical to training without the callback.
+    """
+    stopping = next((item for item in callbacks if isinstance(item, tf.keras.callbacks.EarlyStopping)), None)
+    if stopping is None:
+        return None
+    stopped = int(getattr(stopping, "stopped_epoch", 0) or 0)
+    best_epoch = getattr(stopping, "best_epoch", None)
+    restored_earlier = bool(
+        stopping.restore_best_weights and getattr(stopping, "best_weights", None) is not None
+        and isinstance(best_epoch, int) and best_epoch < epochs_completed - 1
+    )
+    return {
+        "triggered": stopped > 0,
+        "stopped_after_epoch": stopped + 1 if stopped > 0 else None,
+        "best_epoch": best_epoch + 1 if isinstance(best_epoch, int) else None,
+        "restored_earlier_weights": restored_earlier,
+        "had_effect": stopped > 0 or restored_earlier,
+    }
 
 
 @dataclass(frozen=True)
@@ -299,11 +331,14 @@ def _save_run(
     compilation: CompilationSettings, modification: ModelModificationResult | None,
     *, parent_model_ref: str | None = None,
     active_early_stopping: dict[str, object] | None = None,
+    early_stopping: dict[str, object] | None = None,
 ) -> TrainingRun:
     inspection = inspect_model(model)
     metadata = _metadata(
         role, model, history, metrics, count, elapsed, data, config, compilation, modification,
     )
+    if early_stopping is not None:
+        metadata["early_stopping_status"] = early_stopping
     if parent_model_ref is not None:
         metadata["parent_model_ref"] = parent_model_ref
         metadata["trained_weights_reused"] = False
@@ -322,6 +357,7 @@ def _save_run(
         parameter_count=inspection.total_parameters, compilation=compilation,
         batch_size=config.batch_size, shuffle=config.shuffle,
         deterministic=config.deterministic, elapsed_seconds=elapsed, model_ref=model_ref,
+        early_stopping=early_stopping,
     )
 
 
@@ -512,6 +548,7 @@ def run_controlled_experiment(
             candidate_model, cand_history, cand_metrics, cand_count, cand_elapsed,
             data, config, output_dir, f"experiment-001-{uid}", "candidate",
             candidate_modification.compilation, candidate_modification,
+            early_stopping=early_stopping_status(candidate_modification.callbacks, cand_count),
         )
         if on_event:
             on_event("candidate training: measured and saved")
@@ -520,6 +557,10 @@ def run_controlled_experiment(
             validation_metrics=candidate.metrics,
             model_ref=candidate.model_ref,
             protocol=protocol,
+            epochs_completed=candidate.epochs_completed,
+            early_stopping_had_effect=(
+                bool(candidate.early_stopping["had_effect"]) if candidate.early_stopping is not None else None
+            ),
         )
         final_state = started.with_updates(
             experiment_history=[*started.experiment_history, result],
@@ -840,6 +881,7 @@ def run_continued_experiment(
             "candidate", modification.compilation, modification,
             parent_model_ref=parent_ref if state.build_on_best else None,
             active_early_stopping=active_early_stopping,
+            early_stopping=early_stopping_status(callbacks, count),
         )
         if on_event:
             on_event("candidate training: measured and saved")
@@ -848,6 +890,10 @@ def run_continued_experiment(
             validation_metrics=candidate.metrics,
             model_ref=candidate.model_ref,
             protocol=protocol,
+            epochs_completed=candidate.epochs_completed,
+            early_stopping_had_effect=(
+                bool(candidate.early_stopping["had_effect"]) if candidate.early_stopping is not None else None
+            ),
         )
         recorded = started.with_updates(**record_completed_experiment(started, result), stage="evaluation")
         assessment = assess_evaluation(recorded)

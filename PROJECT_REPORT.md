@@ -65,11 +65,13 @@ measured model.
 
 ## Tools, RAG, prompting and structured output
 
-The tool registry assigns `get_verified_diagnostic_observations` to Diagnosis;
-the current live Diagnosis node uses structured output directly and does not
-bind that tool. Research can request that tool and `retrieve_neural_network_research`.
-Modification can request `run_verified_experiment` only in an authorized
-session; Evaluation has no execution tool. Tool calls use LangChain messages
+Toolsets differ by agent. Research binds `retrieve_neural_network_research`
+(vector RAG) and `get_verified_diagnostic_observations`; it writes its own
+retrieval `query` (one sentence, 3–300 characters), and its results are ranked
+first and topped up with a diagnosis-derived query. Modification binds the
+custom `run_verified_experiment` tool only in an authorized session.
+Diagnosis and Evaluation receive their evidence in the prompt and use
+structured output only (no tools). Tool calls use LangChain messages
 and validated arguments. Diagnosis, Research, Modification and Evaluation use
 Pydantic `DiagnosisReport`, `ResearchReport`, `ModificationReport` and
 `EvaluationReport` outputs respectively. Prompts distinguish hypotheses from
@@ -87,22 +89,47 @@ in the latest live demonstration.
 
 ## Message handling, checkpoints and conditional routing
 
-The opt-in technical view records redacted previews of actual model input
-messages, available AI tool requests, tool responses and parsed structured
-outputs. The two recent live runs below captured actual SystemMessage,
-HumanMessage, AI tool-call and ToolMessage examples. The existing structured
-output interface did not expose ordinary raw AI responses in these runs; the
-parsed output must not be presented as a raw message. Raw input previews can
-still contain investigation context even after common credential patterns are
-redacted.
+During execution the runner prints every new LangChain message as a `[MSG]`
+line classified as SystemMessage, HumanMessage, AIMessage[tool-call request]
+(with tool name, arguments and call ID), AIMessage[response], or
+ToolMessage[tool result] (with the call ID it answers). Structured-output calls
+request `include_raw=True`, so the provider's actual AIMessage (with token
+usage) is shown next to the parsed Pydantic object; agents still receive only
+the parsed object. `--inspect-execution` additionally saves bounded, redacted
+previews in the run summary. Previews can contain investigation context.
 
-The live runner uses LangGraph `InMemorySaver` with a thread ID. When inspection
-is enabled, it reads checkpoint history while the process is alive and saves
-selected summaries for later display. A saved-summary replay does not restore
-the in-memory checkpoint. Real routing records the decision, reason and attempt
+The improvement graph and an optional Explainer graph share one `MemorySaver`
+(created by `make_checkpointer()`, which explicitly allow-lists the state's
+Pydantic types for deserialization) and one thread ID. A follow-up question is
+appended to the finished investigation's thread: LangGraph loads the
+checkpointed state, the user's HumanMessage and the Explainer's AIMessage are
+added by the message reducer, and earlier follow-up turns are replayed with
+`trim_messages` under a token budget. The checkpoint history grows (for
+example 11 → 14 checkpoints in run `944dcd39fdca`). Checkpoints live as long as
+the runner process; a saved-summary replay in the browser is not a restore. Real routing records the decision, reason and attempt
 count; the latest run terminated because its single-candidate budget was used.
 
-## Recent verified results
+## Live verification on 2026-12-04 (after reliability fixes)
+
+All runs used `gemini-3.5-flash-lite`, local MiniLM/Chroma retrieval and real
+Keras training on scikit-learn digits (seed 42).
+
+| Run | Setup | Gemini calls | Outcome |
+| --- | --- | ---: | --- |
+| `944dcd39fdca` | `unstable` preset, 1 attempt, 1 follow-up | 7 | Complete. Early stopping selected; validation accuracy 0.7674 → 0.9132, held-out test 0.9111 (identical to the Nov 30 run `c0e54830112602`). Follow-up answered on the same thread (checkpoints 11 → 14). |
+| `e5501cd1a4a6` | `slow` preset, loss objective, 3 attempts | 2 | Incomplete: after a prompt change the Research agent requested only the observations tool, so no evidence was produced and routing finished safely. Replaying the recorded input, the old prompt requested retrieval 1/3 times and the revised prompt 3/3; the revised prompt and a labelled Python retrieval fallback were then added. |
+| `4c1dc5834b84` | same, 3 attempts | 18 | All three candidates trained. Research queries adapted each round (round 3: “regularization or learning rate schedule … after addressing the initial learning rate bottleneck”). Near the end Gemini returned rate-limit errors: the round-3 experiment selection fell back to Python (labelled warning) and the last Evaluation call failed, so the run was reported as PARTIAL. Client-side pacing (`GEMINI_REQUESTS_PER_MINUTE`) was then added. |
+| `10d251e88983` | same, 3 attempts, 1 follow-up, pacing 10 RPM | 19 | Complete in 2 min 15 s with 1 SDK retry and no errors. Validation loss 2.3032 → 0.4191 (learning rate 0.001); the two later candidates, built on it, tied (early stopping, 0.4191) and slightly worsened (AdamW, 0.4199). Held-out test accuracy of the selected model 0.9000. ~34k tokens. |
+
+The last run showed that the Evaluation agent judged later candidates only
+against the baseline (“modifications are effective”). Evaluation facts now
+include each candidate's parent configuration, `difference_from_parent` and
+`outcome_vs_parent`, and the prompt asks the agent to judge an added operation
+against its parent. Verified live in run `7fed024688d9` (2 attempts, 12 calls,
+complete): the Evaluation agent reported that “Experiment 2 improved over
+baseline but performed worse than its parent, experiment 1”.
+
+## Earlier verified results
 
 Two subsequent single-candidate live digits investigations used real Gemini
 responses, local semantic retrieval and real Keras training. Both used six
@@ -195,8 +222,9 @@ Uploaded weights are never read; baseline and candidates start from scratch.
 Server memory is temporary; saved summaries can be replayed read-only after a
 restart. Replay is not checkpoint resumption. Model and run artifacts are local.
 See the README for full setup and index instructions. The supported model and
-modification set is intentionally limited; the UI, upload path, and live multi-iteration
-workflow have not yet received a complete browser-driven live verification.
+modification set is intentionally limited. The live multi-iteration workflow
+was verified from the command line; the browser uses the same runner, but an
+uploaded user model has not been verified in a live run.
 Routine tests use mocks for provider calls. Team contributions were not supplied
 and are not inferred here.
 
@@ -214,9 +242,9 @@ team-size requirement or any approved exception with the course staff.
 | LangGraph state and conditional routing | Verified by the live one-attempt run and offline multi-attempt tests. |
 | Three tools and distinct toolsets | Implemented in the agent tool registry and experiment tool; retrieval and experiment tools were used live. |
 | Vector RAG | The live Research Agent used local embeddings and Chroma retrieval. |
-| Memory and message inspection | Implemented and tested; improvement checkpoints are process-local and browser restoration is unfinished. |
-| Iterative agent adaptation | Verified with two live iterations; candidate choices can still be poor or misunderstand the independent-run protocol. |
-| Failure recovery | Injected candidate failure and later real training pass offline; live failure recovery remains unverified. |
+| Memory and message inspection | Verified live: all message types printed during execution, raw AIMessages captured, follow-up continued the same checkpointed thread. Checkpoints last for one runner process. |
+| Iterative agent adaptation | Verified live over three iterations: diagnoses and agent-written retrieval queries changed with measured results. Choices can still be poor. |
+| Failure recovery | Verified live: a rate-limited experiment selection fell back to a labelled Python choice and training continued; a failed Evaluation kept Python's verified comparison. Retries and pacing reduce such failures. |
 | Browser experience | A real browser-started Gemini run completed; refresh preserved its run ID and the downloaded model matched and reloaded. Uploading a user model in a live run remains unverified. |
 | Scientific comparison | One weak-baseline live result and scripted offline examples only; no matched multi-seed or search baselines. |
 

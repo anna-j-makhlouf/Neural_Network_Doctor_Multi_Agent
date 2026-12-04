@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import warnings
+from contextlib import contextmanager
 import math
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -35,6 +37,14 @@ from neural_network_doctor.graph.state import (
 from neural_network_doctor.utils.gemini import (
     GeminiConfig, GeminiConfigurationError, create_gemini_client,
 )
+
+
+@contextmanager
+def _no_sampling_warning():
+    """Fail if the request builder warns (e.g. about ignored temperature)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        yield
 
 
 def _evidence(kind: str = "dropout") -> ResearchEvidence:
@@ -545,7 +555,7 @@ def test_installed_gemini_prepares_modification_schema_offline() -> None:
     bound = runnable.steps[0]
     params = {key: value for key, value in bound.kwargs.items()
               if key != "ls_structured_output_format"}
-    with pytest.warns(UserWarning, match="fixed sampling defaults"):
+    with _no_sampling_warning():
         request = client._prepare_request(
             modification_messages(_state()), max_output_tokens=1024, **params
         )
@@ -595,3 +605,18 @@ def test_demo_uses_supplied_context_and_reports_failure_offline(
     assert demo_modification.main(["--debug-api"]) == 1
     assert "offline simulated failure" in capsys.readouterr().err
     forbidden.assert_not_called()
+
+
+def test_payload_carries_baseline_convergence_and_fixed_epoch_rule() -> None:
+    from neural_network_doctor.agents.modification import MODIFICATION_SYSTEM_PROMPT
+    from neural_network_doctor.utils.metrics import MetricHistory
+
+    state = _state(training_history=MetricHistory(
+        training_loss=[2.272, 2.023, 1.816, 1.593, 1.347],
+        validation_loss=[2.2, 2.0, 1.8, 1.65, 1.55],
+    ))
+    payload = json.loads(modification_messages(state)[1].content)
+    assert payload["baseline_convergence"]["status"] == "not_converged"
+    assert json.loads(modification_messages(_state())[1].content)["baseline_convergence"] is None
+    assert "you cannot change it" in MODIFICATION_SYSTEM_PROMPT
+    assert "baseline_convergence" in MODIFICATION_SYSTEM_PROMPT

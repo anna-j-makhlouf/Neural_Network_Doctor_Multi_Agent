@@ -18,3 +18,4 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = ["live: calls the real Gemini API; skipped unless RUN_LIVE_GEMINI=1"]

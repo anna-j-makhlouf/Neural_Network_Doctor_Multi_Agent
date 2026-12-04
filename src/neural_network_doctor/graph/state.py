@@ -116,6 +116,11 @@ class ExperimentResult(_StateRecord):
     validation_metrics: StandardMetrics
     model_ref: NonEmptyStr | None = None
     protocol: ExperimentProtocol | None = None
+    # Training facts that tell agents whether the change actually took effect.
+    epochs_completed: PositiveInt | None = None
+    # None when no EarlyStopping callback was active. False means it neither
+    # stopped training nor restored an earlier epoch: no effect on the model.
+    early_stopping_had_effect: StrictBool | None = None
 
 
 class FailedExperiment(_StateRecord):

@@ -175,6 +175,14 @@ class ExperimentToolContext:
                 "outcome": comparison.outcome if completed else None,
                 "attempts_remaining": outcome.state.max_experiments - outcome.state.current_experiment,
             }
+            if completed:
+                payload["epochs_completed"] = outcome.candidate.epochs_completed
+                payload["max_epochs"] = outcome.candidate.max_epochs
+                if outcome.candidate.early_stopping is not None:
+                    payload["early_stopping"] = {
+                        key: outcome.candidate.early_stopping[key]
+                        for key in ("triggered", "best_epoch", "restored_earlier_weights", "had_effect")
+                    }
             if not completed:
                 payload["error"] = outcome.error or "Candidate result could not be verified."
         result = json.dumps(payload, allow_nan=False, sort_keys=True, separators=(",", ":"))

@@ -115,7 +115,7 @@ def test_registry_preserves_default_permissions_and_adds_only_one_opt_in_tool(
     context = _context(tmp_path)
     retriever = lambda state: ()
     ordinary = build_agent_tool_registry(context.state, retriever)
-    assert [item.name for item in ordinary["diagnosis"]] == [OBSERVATION_TOOL]
+    assert ordinary["diagnosis"] == ()  # Diagnosis uses structured output only
     assert {item.name for item in ordinary["research"]} == {RETRIEVAL_TOOL, OBSERVATION_TOOL}
     assert ordinary["modification"] == ordinary["evaluation"] == ()
 
@@ -125,7 +125,7 @@ def test_registry_preserves_default_permissions_and_adds_only_one_opt_in_tool(
     all_names = {item.name for group in authorized.values() for item in group}
     assert all_names == {RETRIEVAL_TOOL, OBSERVATION_TOOL, EXPERIMENT_TOOL}
     assert [item.name for item in authorized["modification"]] == [EXPERIMENT_TOOL]
-    assert [item.name for item in authorized["diagnosis"]] == [OBSERVATION_TOOL]
+    assert authorized["diagnosis"] == ()
     assert {item.name for item in authorized["research"]} == {RETRIEVAL_TOOL, OBSERVATION_TOOL}
     assert authorized["evaluation"] == ()
     for agent in ("research", "diagnosis", "evaluation"):

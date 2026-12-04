@@ -286,14 +286,58 @@ def test_explicit_evaluation_stop_ends_after_one_real_attempt(tmp_path: Path) ->
 
 
 def test_repeated_proposal_index_never_retrains_identical_candidate(tmp_path: Path) -> None:
+    """A re-chosen (already tried) index is rejected before training; Python
+    then runs the untried proposal, clearly labelled, instead of ending the loop."""
     result, _, _, tool_client, _, _ = _run(
-        tmp_path, indices=[0, 0], decisions=["continue"],
+        tmp_path, indices=[0, 0], decisions=["continue", "stop"],
     )
-    assert result.state.current_experiment == 1
-    assert len(result.state.experiment_history) == 1
-    assert result.state.routing_decision == "finish"
-    assert tool_client.bind_tools.return_value.invoke.call_count <= 2
-    assert len({item.model_ref for item in result.state.experiment_history}) == 1
+    state = result.state
+    assert tool_client.bind_tools.return_value.invoke.call_count == 2
+    assert state.current_experiment == 2, state.errors
+    assert [item.proposal.kind for item in state.attempted_modifications] == ["learning_rate", "dropout"]
+    assert len({item.model_ref for item in state.experiment_history}) == 2  # no identical retrain
+    assert result.attempts[1].tool_call_id == "python-fallback-2"
+    assert any("fell back to Python (unavailable_index)" in item for item in state.warnings)
+    assert any("python_fallback selection (unavailable_index)" in item.note
+               for item in state.execution_trace if item.node == "experiment")
+    # Only the model's genuine first exchange appears in the message history.
+    tool_ids = [item.tool_call_id for item in state.messages if isinstance(item, ToolMessage)]
+    assert tool_ids == ["loop-call-1"]
+    assert not any(error.startswith("Experiment tool request") for error in state.errors)
+    assert state.routing_decision == "finish"
+
+
+def test_missing_tool_call_falls_back_before_training_and_is_labelled(tmp_path: Path) -> None:
+    model, data, state, config, output_dir = _small_fixture(tmp_path, max_experiments=1)
+    silent = MagicMock()
+    silent.bind_tools.return_value.invoke.return_value = AIMessage(content="I would pick the first one.")
+    events: list[str] = []
+    result = invoke_improvement_loop(
+        state, source_model=model, data=data, config=config, output_dir=output_dir,
+        authorized=True, experiment_client_factory=lambda: silent,
+        evaluation_client_factory=lambda: _evaluation_client(["stop"]), on_event=events.append,
+    )
+    final = result.state
+    assert len(final.experiment_history) == 1
+    assert final.attempted_modifications[0].proposal == state.proposed_modifications[0]
+    assert any("(no_tool_call)" in item for item in final.warnings)
+    assert any("Python fallback runs proposal 0" in item for item in events)
+    assert not [item for item in final.messages if isinstance(item, ToolMessage)]
+    assert final.errors == []
+
+
+def test_failure_after_training_started_is_never_replaced_by_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import neural_network_doctor.graph.experiment_tool_workflow as tool_workflow
+
+    monkeypatch.setattr(tool_workflow, "MAX_TOOL_RESULT_CHARS", 1)
+    result, _, _, tool_client, _, _ = _run(tmp_path, indices=[0], decisions=["continue"])
+    state = result.state
+    assert len(state.experiment_history) == 1  # measured once, not re-run
+    assert any("(invalid_tool_result)" in error for error in state.errors)
+    assert not any("fell back" in item for item in state.warnings)
+    assert tool_client.bind_tools.return_value.invoke.call_count == 1
 
 
 def test_no_unused_proposal_stops_after_one_measured_attempt(tmp_path: Path) -> None:
@@ -720,3 +764,94 @@ def test_loop_trace_reports_effective_three_attempt_cap(tmp_path: Path) -> None:
     assert update["routing_decision"] == "continue"
     assert "3 attempts remain" in update["routing_reason"]
     assert "5 attempts remain" not in update["execution_trace"][-1].note
+
+
+def test_early_stopping_with_no_effect_is_reported_to_the_agents(tmp_path: Path) -> None:
+    """Mirrors live run 10d251e88983: early stopping that neither stops nor restores
+    an earlier epoch leaves the model unchanged (1 epoch here, so the best is the last)."""
+    model, data, state, config, output_dir = _small_fixture(tmp_path, max_experiments=1)
+    state = _with_third_proposal(state)  # early_stopping, patience 1, and config trains 1 epoch
+    tool_client = _tool_client([2])
+    evaluator = _evaluation_client(["stop"])
+    result = invoke_improvement_loop(
+        state, source_model=model, data=data, config=config, output_dir=output_dir,
+        authorized=True, experiment_client_factory=lambda: tool_client,
+        evaluation_client_factory=lambda: evaluator,
+    )
+    final = result.state
+    [measured] = final.experiment_history
+    assert final.attempted_modifications[0].proposal.kind == "early_stopping"
+    assert measured.early_stopping_had_effect is False
+    assert measured.epochs_completed == config.epochs
+    # The Modification tool turn receives the fact in its ToolMessage...
+    tool_payload = json.loads(next(m for m in final.messages if isinstance(m, ToolMessage)).content)
+    assert tool_payload["early_stopping"]["had_effect"] is False
+    assert tool_payload["early_stopping"]["triggered"] is False
+    assert tool_payload["epochs_completed"] == tool_payload["max_epochs"] == config.epochs
+    # ...the Evaluation agent's input states it explicitly...
+    sent = evaluator.with_structured_output.return_value.invoke.call_args.args[0]
+    payload = json.loads(sent[1].content)
+    assert payload["completed_experiments"][0]["early_stopping_had_effect"] is False
+    assert "early_stopping_had_effect is false" in sent[0].content
+    assert any("early stopping was active but had no effect" in finding for finding in final.evaluation_findings)
+    # ...and the saved artifact metadata records it.
+    metadata = json.loads(Path(measured.model_ref).with_name("metadata.json").read_text())
+    assert metadata["early_stopping_status"]["had_effect"] is False
+    assert metadata["early_stopping_status"]["best_epoch"] == 1
+
+
+def test_candidates_without_early_stopping_report_no_status(tmp_path: Path) -> None:
+    result, *_ = _run(tmp_path, max_experiments=1, indices=[0], decisions=["stop"])
+    [measured] = result.state.experiment_history
+    assert measured.early_stopping_had_effect is None
+    assert measured.epochs_completed is not None
+
+
+def test_expired_deadline_skips_training_and_finishes_cleanly(tmp_path: Path) -> None:
+    import time
+
+    from neural_network_doctor.graph.improvement_loop import TIME_LIMIT_ERROR
+
+    model, data, state, config, output_dir = _small_fixture(tmp_path)
+    tool_client = _tool_client([0])
+    events: list[str] = []
+    result = invoke_improvement_loop(
+        state, source_model=model, data=data, config=config, output_dir=output_dir,
+        authorized=True, experiment_client_factory=lambda: tool_client,
+        evaluation_client_factory=lambda: _evaluation_client(["stop"]),
+        on_event=events.append, deadline=time.monotonic() - 1,
+    )
+    final = result.state
+    assert final.errors.count(TIME_LIMIT_ERROR) == 1
+    assert final.current_experiment == 0 and final.experiment_history == []
+    assert tool_client.bind_tools.return_value.invoke.call_count == 0  # no LLM call started
+    assert final.stage == "finished" and final.routing_decision == "finish"
+    assert final.final_report is not None
+    assert "experiment: skipped; run time limit reached" in events
+
+
+def test_final_report_recommends_more_epochs_only_when_baseline_had_not_converged() -> None:
+    from neural_network_doctor.utils.metrics import MetricHistory
+
+    objective = OptimizationObjective(metric_name="validation_accuracy", direction="maximize")
+    protocol = ExperimentProtocol(
+        dataset_ref="fixture", validation_split_ref="split",
+        optimization_objective=objective, training_epochs=5,
+        random_seed=11, initialization="from_scratch",
+    )
+    still_learning = DoctorState(
+        optimization_objective=objective, experiment_protocol=protocol,
+        baseline_metrics=StandardMetrics(validation_accuracy=0.675),
+        training_history=MetricHistory(
+            training_loss=[2.272, 2.023, 1.816, 1.593, 1.347],
+            validation_loss=[2.2, 2.0, 1.8, 1.65, 1.55],
+        ),
+    )
+    report = _final_report(still_learning)
+    assert "Recommendation: baseline training loss was still falling" in report
+    assert "(15.4% drop)" in report and "5-epoch budget" in report
+    levelled = still_learning.with_updates(training_history=MetricHistory(
+        training_loss=[0.330, 0.238, 0.155, 0.126, 0.1226],
+        validation_loss=[0.309, 0.115, 0.090, 0.078, 0.0695],
+    ))
+    assert "Recommendation:" not in _final_report(levelled)

@@ -12,12 +12,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
+import time
 
 import tensorflow as tf
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
+from neural_network_doctor.agents.diagnosis import convergence_assessment
 from neural_network_doctor.agents.research import ResearchSource
 from neural_network_doctor.graph.conditional_routing import (
     invoke_conditional_routing_graph, usable_proposal_indices,
@@ -43,6 +46,9 @@ from neural_network_doctor.tools.training_data import PreparedTrainingData
 
 MAX_LOOP_ATTEMPTS = 3
 MAX_LOOP_TRACE_ENTRIES = 24
+TIME_LIMIT_ERROR = "Run time limit reached; remaining agent and training steps were skipped."
+# Nodes that may start new LLM calls or training; routing/finalize always run.
+_TIME_LIMITED_NODES = frozenset({"baseline", "diagnosis", "research", "modification", "experiment", "evaluation"})
 
 
 class ImprovementLoopError(ValueError):
@@ -84,6 +90,7 @@ class _Runtime:
     output_dir: Path
     experiment_client_factory: Callable[[], BaseChatModel]
     on_event: Callable[[str], None] | None = None
+    on_message: Callable[[ToolMessage, int], None] | None = None
     attempts: list[LoopAttempt] = field(default_factory=list)
     routes: list[LoopRoute] = field(default_factory=list)
     agent_history: list[dict[str, object]] = field(default_factory=list)
@@ -164,8 +171,9 @@ def _attempt_node(runtime: _Runtime):
         try:
             session = invoke_experiment_tool_session(
                 context, client_factory=runtime.experiment_client_factory, enabled=True,
+                fallback_on_selection_failure=True,
             )
-        except ToolExecutionError:
+        except ToolExecutionError as tool_error:
             # A tool request is never retried. Preserve any already measured
             # state if execution occurred before trace/result validation failed.
             measured = context.outcome.state if context.outcome is not None else state
@@ -200,7 +208,9 @@ def _attempt_node(runtime: _Runtime):
                     model_ref=context.outcome.candidate.model_ref
                     if context.outcome.candidate is not None else None,
                 ))
-            safe = "Experiment tool request or result failed; no retry was made."
+            # The code is an allowlisted identifier (e.g. invalid_tool_result),
+            # never provider text, so it is safe to record for diagnosis.
+            safe = f"Experiment tool request or result failed ({tool_error.code}); no retry was made."
             measured = measured.with_updates(errors=[*measured.errors, safe])
             trace = [*state.execution_trace, ExecutionTrace(
                 node="experiment", received_stage=state.stage,
@@ -209,6 +219,11 @@ def _attempt_node(runtime: _Runtime):
             return {**_state_changes(state, measured), "execution_trace": trace}
 
         assert session is not None
+        if runtime.on_message is not None:
+            try:  # Display only; a callback failure cannot alter measurements.
+                runtime.on_message(session.tool_message, session.state.current_experiment)
+            except Exception:
+                pass
         measured = session.state
         if hasattr(session.outcome, "baseline"):
             runtime.baseline_run = session.outcome.baseline
@@ -245,16 +260,22 @@ def _attempt_node(runtime: _Runtime):
             measured = measured.with_updates(errors=[
                 *measured.errors, "Baseline or proposal validation failed before an experiment started.",
             ])
+        note = ("completed: measured candidate recorded." if session.outcome is not None
+                and session.outcome.candidate is not None else
+                "failed: no completed candidate measurement.")
+        if session.selection == "python_fallback":
+            note = f"{note[:-1]}; python_fallback selection ({session.selection_error})."
         trace = [*state.execution_trace, ExecutionTrace(
-            node="experiment", received_stage=state.stage,
-            note=("completed: measured candidate recorded." if session.outcome is not None
-                  and session.outcome.candidate is not None else
-                  "failed: no completed candidate measurement."),
+            node="experiment", received_stage=state.stage, note=note,
         )][-MAX_LOOP_TRACE_ENTRIES:]
         changes = _state_changes(state, measured)
         changes["execution_trace"] = trace
-        changes["messages"] = [session.request, session.tool_message]
-        state.with_updates(**{**changes, "messages": [*state.messages, *changes["messages"]]})
+        if session.request is not None:
+            # A fallback has no model request, so no orphan ToolMessage is added.
+            changes["messages"] = [session.request, session.tool_message]
+            state.with_updates(**{**changes, "messages": [*state.messages, *changes["messages"]]})
+        else:
+            state.with_updates(**changes)
         return changes
     return run
 
@@ -331,6 +352,17 @@ def _final_report(state: DoctorState) -> str:
     lines.append(f"Stop reason: {state.routing_reason or 'unavailable'}.")
     if baseline is not None and not improved and state.experiment_history:
         lines.append("No tested modification improved the baseline; the original trained baseline was retained.")
+    convergence = convergence_assessment(state.training_history)
+    if convergence is not None and convergence["status"] == "not_converged":
+        epochs = (state.experiment_protocol.training_epochs
+                  if state.experiment_protocol is not None else None)
+        budget = f"{epochs}-epoch" if epochs is not None else "fixed epoch"
+        drop = Decimal(str(convergence["training_loss_relative_drop_last_epoch"])) * 100
+        lines.append(
+            f"Recommendation: baseline training loss was still falling at the final epoch "
+            f"({drop:.1f}% drop), so the model may be undertrained within the {budget} budget. "
+            "Re-run with more epochs (up to 20) to check; every candidate uses the same budget."
+        )
     return "\n".join(lines)
 
 
@@ -350,6 +382,8 @@ def invoke_improvement_loop(
     on_event: Callable[[str], None] | None = None,
     checkpointer: InMemorySaver | None = None,
     thread_id: str | None = None,
+    on_message: Callable[[ToolMessage, int], None] | None = None,
+    deadline: float | None = None,
 ) -> ImprovementLoopResult:
     """Run at most three distinct authorized attempts through a real graph.
 
@@ -391,7 +425,7 @@ def invoke_improvement_loop(
                 # Display callbacks cannot invalidate an already measured run.
                 pass
 
-    runtime = _Runtime(source_model, data, config, output_dir, experiment_client_factory, emit)
+    runtime = _Runtime(source_model, data, config, output_dir, experiment_client_factory, emit, on_message)
     history_fields = {
         "diagnosis": ("diagnosis_findings", "diagnosis_summary"),
         "research": ("research_evidence", "research_summary"),
@@ -401,6 +435,14 @@ def invoke_improvement_loop(
 
     def observed(name: str, node: Callable) -> Callable:
         def run(state: DoctorState) -> dict[str, object]:
+            if (deadline is not None and name in _TIME_LIMITED_NODES
+                    and time.monotonic() >= deadline):
+                # Cooperative stop between nodes: never interrupts training or
+                # saving; blocking-error edges then route to finalize.
+                emit(f"{name}: skipped; run time limit reached")
+                if TIME_LIMIT_ERROR in state.errors:
+                    return {}
+                return {"errors": [*state.errors, TIME_LIMIT_ERROR]}
             emit(f"{name}: started; attempts used: {state.current_experiment}")
             result = node(state)
             if name in history_fields:
@@ -447,6 +489,7 @@ def invoke_improvement_loop(
             source_provider=None if research_tool_calling else research_retriever,
             tool_calling=research_tool_calling,
             tool_retriever=research_retriever if research_tool_calling else None,
+            retrieval_fallback=research_tool_calling,
         ))))
         builder.add_node("modification", observed("modification", _traced("modification", make_modification_node(
             modification_client_factory,

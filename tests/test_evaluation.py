@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import warnings
+from contextlib import contextmanager
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -30,6 +32,14 @@ from neural_network_doctor.graph.state import (
 from neural_network_doctor.utils.gemini import (
     GeminiConfig, GeminiConfigurationError, create_gemini_client,
 )
+
+
+@contextmanager
+def _no_sampling_warning():
+    """Fail if the request builder warns (e.g. about ignored temperature)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        yield
 
 
 def _objective(metric: str = "validation_accuracy") -> OptimizationObjective:
@@ -371,6 +381,16 @@ def test_assessment_input_limit_is_explicit() -> None:
     factory.assert_not_called()
     assert "at most" in result.evaluation_summary
     assert result.evaluation_decision == "stop"
+
+
+def test_prompt_states_single_run_evidence_and_bans_certainty_language() -> None:
+    messages = evaluation_messages(assess_evaluation(_state(best_model_ref=None, best_validation_score=None)))
+    payload = json.loads(messages[1].content)
+    assert "one seed" in payload["evidence_basis"]
+    system = messages[0].content
+    for banned in ('"prove"', '"confirm"', '"confirming"', '"guarantee"'):
+        assert banned in system
+    assert "run-to-run" in system
 
 
 def test_prompt_contains_only_verified_compact_facts() -> None:
@@ -810,7 +830,7 @@ def test_installed_gemini_prepares_evaluation_schema_offline() -> None:
     bound = runnable.steps[0]
     params = {key: value for key, value in bound.kwargs.items()
               if key != "ls_structured_output_format"}
-    with pytest.warns(UserWarning, match="fixed sampling defaults"):
+    with _no_sampling_warning():
         request = client._prepare_request(
             evaluation_messages(assess_evaluation(_state())),
             max_output_tokens=768, **params,
@@ -881,3 +901,45 @@ def test_demo_uses_synthetic_metrics_and_mocked_graph(
         (True, False, False), (False, True, False), (False, False, True),
     ]
     forbidden.assert_not_called()
+
+
+def test_build_on_best_candidates_are_judged_against_their_parent() -> None:
+    """Mirrors live run 10d251e88983: candidate 1 fixed the learning rate; 2 and 3
+    were built on it and beat the baseline only because their parent already did."""
+    from neural_network_doctor.graph.state import AttemptedModification, ModificationProposal
+
+    def attempt(number: int, kind: str, parameters: dict, parent: str) -> AttemptedModification:
+        return AttemptedModification(
+            experiment_number=number, status="completed", parent_model_ref=parent,
+            proposal=ModificationProposal(kind=kind, parameters=parameters, rationale="Test it."),
+        )
+
+    state = _state(
+        metric="validation_loss", baseline=2.3032,
+        results=((1, 0.4191, "exp-1.keras"), (2, 0.4191, "exp-2.keras"), (3, 0.4199, "exp-3.keras")),
+        attempted_modifications=[
+            attempt(1, "learning_rate", {"value": 0.001}, "baseline.keras"),
+            attempt(2, "early_stopping", {"monitor": "val_loss", "patience": 5, "restore_best_weights": True}, "exp-1.keras"),
+            attempt(3, "optimizer", {"name": "AdamW"}, "exp-1.keras"),
+        ],
+    )
+    assessment = assess_evaluation(state)
+    first, second, third = assessment.comparisons
+    assert (first.parent_label, first.outcome_vs_parent) == ("baseline", "improved")
+    assert (second.parent_label, second.outcome_vs_parent) == ("experiment_1", "tied")
+    assert (third.parent_label, third.outcome_vs_parent) == ("experiment_1", "worse")
+    assert all(item.outcome == "improved" for item in assessment.comparisons)  # vs baseline
+    payload = json.loads(evaluation_messages(assessment)[1].content)
+    assert payload["completed_experiments"][2]["parent"] == "experiment_1"
+    assert payload["completed_experiments"][2]["difference_from_parent"] == "0.0008"
+    assert payload["completed_experiments"][2]["outcome_vs_parent"] == "worse"
+    assert any("built on experiment_1" in item and "worse relative to its parent" in item
+               for item in assessment.findings)
+    assert "difference_from_parent" in evaluation_messages(assessment)[0].content
+
+
+def test_independent_candidates_compare_to_baseline_as_parent() -> None:
+    assessment = assess_evaluation(_state())
+    [only] = assessment.comparisons
+    assert only.parent_label == "baseline"
+    assert only.difference_from_parent == only.difference_from_baseline

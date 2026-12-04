@@ -5,13 +5,16 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from pydantic import BaseModel
 
 import numpy as np
 from sklearn.datasets import load_digits
 from neural_network_doctor.tools.training_data import TrainingDataError, verify_disjoint_feature_rows
 
-from scripts.live_doctor_4_agents import InvocationMeter, PRESETS, artifact_details, digits_split_indices, make_source_model
+from scripts.live_doctor_4_agents import (
+    InvocationMeter, MeteredClient, PRESETS, artifact_details, digits_split_indices, make_source_model,
+)
 
 
 def test_invocation_meter_caps_requests_and_records_only_exception_type() -> None:
@@ -41,6 +44,64 @@ def test_opt_in_message_capture_redacts_credentials_without_extra_calls() -> Non
     assert "secret-token" not in str(meter.messages)
     assert runnable.invoke.call_count == 1
     assert InvocationMeter(1).messages == []
+
+
+class _Report(BaseModel):
+    verdict: str
+
+
+def test_structured_calls_request_raw_and_return_only_parsed(capsys) -> None:
+    raw = AIMessage(content='{"verdict":"ok"}', id="raw-1",
+                    usage_metadata={"input_tokens": 7, "output_tokens": 3, "total_tokens": 10})
+    inner = MagicMock()
+    inner.with_structured_output.return_value.invoke.return_value = {
+        "raw": raw, "parsed": _Report(verdict="ok"), "parsing_error": None,
+    }
+    meter = InvocationMeter(2, inspect_execution=True, print_messages=True)
+    client = MeteredClient(inner, meter, "evaluation")
+    result = client.with_structured_output(_Report, method="json_schema").invoke(
+        [SystemMessage(content="Role."), HumanMessage(content="Evidence.")]
+    )
+    assert result == _Report(verdict="ok")  # callers see the same type as before
+    assert inner.with_structured_output.call_args.kwargs == {"method": "json_schema", "include_raw": True}
+    assert meter.count == 1
+    assert meter.token_usage == {"input_tokens": 7, "output_tokens": 3, "total_tokens": 10}
+    kinds = [item.get("kind", item["type"]) for item in meter.messages]
+    assert kinds == ["SystemMessage", "HumanMessage", "AIMessage[response]", "parsed structured output"]
+    assert meter.messages[2]["usage"]["total_tokens"] == 10
+    out = capsys.readouterr().out
+    assert "output (raw) · AIMessage[response] · id=raw-1" in out
+    assert "parsed _Report (Pydantic structured output)" in out
+
+
+def test_structured_parsing_error_is_raised_after_raw_is_recorded() -> None:
+    inner = MagicMock()
+    inner.with_structured_output.return_value.invoke.return_value = {
+        "raw": AIMessage(content="not json"), "parsed": None, "parsing_error": ValueError("bad json"),
+    }
+    meter = InvocationMeter(1, inspect_execution=True)
+    with pytest.raises(ValueError, match="bad json"):
+        MeteredClient(inner, meter, "diagnosis").with_structured_output(_Report).invoke(
+            [HumanMessage(content="x")]
+        )
+    assert meter.failures == ["diagnosis: ValueError"]
+    assert any(item.get("kind") == "AIMessage[response]" for item in meter.messages)
+
+
+def test_console_distinguishes_tool_requests_responses_and_results_once(capsys) -> None:
+    meter = InvocationMeter(3, print_messages=True)
+    request = AIMessage(content=[], tool_calls=[{"name": "retrieve_neural_network_research", "args": {},
+                                                 "id": "call-9", "type": "tool_call"}])
+    result = ToolMessage(content='{"sources": []}', tool_call_id="call-9", name="retrieve_neural_network_research")
+    meter.record("research", "output", request)
+    meter.record("research", "input", [request, result])  # request already shown: not repeated
+    out = capsys.readouterr().out
+    assert out.count("AIMessage[tool-call request]") == 1
+    assert "tool_call → retrieve_neural_network_research({}) call_id=call-9" in out
+    assert "ToolMessage[tool result]" in out and "answers call_id=call-9" in out
+    quiet = InvocationMeter(1)
+    quiet.record("research", "output", request)
+    assert capsys.readouterr().out == ""
 
 
 def test_artifact_details_stay_within_run_directory(tmp_path) -> None:
@@ -112,9 +173,19 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
         "EvaluationReport": {"interpretation": "no_improvement", "findings": [], "summary": "The experiment is complete.", "recommended_decision": "stop", "rationale": "The budget is exhausted."},
     }
     client = MagicMock()
-    client.with_structured_output.side_effect = lambda schema, **kwargs: SimpleNamespace(
-        invoke=lambda *args, **kw: reports[schema.__name__]
-    )
+
+    def structured(schema, **kwargs):
+        # Mirrors LangChain's include_raw=True contract: raw AIMessage + parsed.
+        def invoke(*args, **kw):
+            parsed = reports[schema.__name__]
+            if not kwargs.get("include_raw"):
+                return parsed
+            raw = AIMessage(content=json.dumps(parsed), id=f"raw-{schema.__name__}",
+                            usage_metadata={"input_tokens": 100, "output_tokens": 20, "total_tokens": 120})
+            return {"raw": raw, "parsed": schema.model_validate(parsed), "parsing_error": None}
+        return SimpleNamespace(invoke=invoke)
+
+    client.with_structured_output.side_effect = structured
 
     def bind_tools(tools):
         name = tools[0].name
@@ -124,8 +195,11 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
         }]))
 
     client.bind_tools.side_effect = bind_tools
+    # The follow-up Explainer is a plain chat call on the same thread.
+    client.invoke.return_value = AIMessage(content="One learning-rate candidate was measured.")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--live", "--epochs", "1", "--inspect-execution"])
+    monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--live", "--epochs", "1", "--inspect-execution",
+                                     "--follow-up", "Which change was tested?"])
     monkeypatch.setenv("GEMINI_MAX_RETRIES", "0")
     monkeypatch.setenv("DOCTOR_VALIDATION_DEBUG", "0")
     monkeypatch.setattr(runner, "load_gemini_config", lambda: SimpleNamespace(model="offline-fixture"))
@@ -136,7 +210,24 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
     assert runner.main() == 0
     output = capsys.readouterr().out
     result = json.loads(next(line.removeprefix("Result JSON: ") for line in output.splitlines() if line.startswith("Result JSON: ")))
-    assert result["api_attempts"] == 6  # Invocations of scripted mocks, not API requests.
+    assert result["api_attempts"] == 7  # 6 investigation calls + 1 follow-up (scripted mocks).
+    assert result["api_retries"] == 0
+    [follow_up] = result["follow_ups"]
+    assert follow_up["answer"] == "One learning-rate candidate was measured."
+    assert follow_up["checkpoints_after"] > follow_up["checkpoints_before"]
+    assert "Q: Which change was tested?" in output
+    # 4 structured calls (diagnosis, research, modification, evaluation) report usage.
+    assert result["token_usage"] == {"input_tokens": 400, "output_tokens": 80, "total_tokens": 480}
+    # Messages are printed live, classified by LangChain type and AI role.
+    printed = [line for line in output.splitlines() if line.startswith("[MSG] ")]
+    for kind in ("SystemMessage", "HumanMessage", "AIMessage[tool-call request]",
+                 "AIMessage[response]", "ToolMessage[tool result]", "(Pydantic structured output)"):
+        assert any(kind in line for line in printed), kind
+    assert any("tool_call → run_verified_experiment" in line for line in output.splitlines())
+    assert any("answers call_id=fixture-run_verified_experiment" in line for line in output.splitlines())
+    kinds = {(item["agent"], item.get("kind")) for item in result["inspected_messages"]}
+    assert ("diagnosis", "AIMessage[response]") in kinds  # raw structured-output message captured
+    assert ("experiment-tool-selection", "ToolMessage[tool result]") in kinds
     assert result["checkpoint_history"]
     assert any(item["type"] == "AIMessage" for item in result["inspected_messages"])
     assert any(item["type"] == "ToolMessage" for item in result["inspected_messages"])
@@ -146,3 +237,65 @@ def test_runner_offline_fixture_executes_real_training_and_heldout_test(tmp_path
     assert Path(result["best_model"]).is_file()
     saved = tmp_path / "artifacts" / "live_doctor_runs" / result["run_id"] / "run_summary.json"
     assert json.loads(saved.read_text(encoding="utf-8")) == result
+    # Typed event log: metadata only, one llm_call per metered invocation.
+    events = [json.loads(line) for line in (saved.parent / "events.jsonl").read_text().splitlines()]
+    kinds = [item["kind"] for item in events]
+    assert kinds[0] == "run_started" and kinds[-1] == "run_finished"
+    for kind in ("stage", "llm_call", "tool_result", "follow_up"):
+        assert kind in kinds, kind
+    calls = [item for item in events if item["kind"] == "llm_call"]
+    assert len(calls) == result["api_attempts"] and all(item["ok"] for item in calls)
+    assert {item["total_tokens"] for item in calls if item["role"] == "diagnosis"} == {120}
+    assert {item["response"] for item in calls if item["role"] == "diagnosis"} == {"structured output"}
+    assert "content" not in (saved.parent / "events.jsonl").read_text()
+    # Portable outputs: repo-relative artifact paths, no local absolute directory.
+    assert str(tmp_path.resolve()) not in saved.read_text(encoding="utf-8")
+    assert result["best_model"].startswith("artifacts/live_doctor_runs/")
+    assert str(tmp_path.resolve()) not in output
+
+
+def test_ai_previews_show_text_not_provider_signatures(capsys) -> None:
+    from scripts.live_doctor_4_agents import message_text
+
+    # Shape returned live by gemini-3.5-flash-lite: text block carrying a thought signature.
+    raw = AIMessage(content=[{"type": "text", "text": '{"verdict":"ok"}', "extras": {"signature": "EqMBCqAB-opaque"}}])
+    assert message_text(raw) == '{"verdict":"ok"}'
+    meter = InvocationMeter(1, inspect_execution=True, print_messages=True)
+    meter.record("evaluation", "output (raw)", raw)
+    assert "signature" not in capsys.readouterr().out
+    assert "signature" not in meter.messages[0]["content"]
+    assert message_text(HumanMessage(content="plain")) == "plain"
+
+
+def test_portable_paths_strip_only_the_root_prefix(tmp_path) -> None:
+    from scripts.live_doctor_4_agents import portable_paths
+
+    root = tmp_path.resolve()
+    value = {"best": str(root / "artifacts" / "m.keras"), "other": "/elsewhere/x.keras",
+             "nested": [f"Parent configuration: {root}/artifacts/p.keras; trained from scratch."],
+             "number": 3}
+    assert portable_paths(value, root) == {
+        "best": "artifacts/m.keras", "other": "/elsewhere/x.keras",
+        "nested": ["Parent configuration: artifacts/p.keras; trained from scratch."], "number": 3,
+    }
+
+
+@pytest.mark.parametrize("seconds", ["10", "9000"])
+def test_runner_rejects_out_of_range_time_limits(monkeypatch, seconds) -> None:
+    import scripts.live_doctor_4_agents as runner
+
+    monkeypatch.setattr("sys.argv", ["live_doctor_4_agents.py", "--max-wall-seconds", seconds])
+    with pytest.raises(SystemExit):
+        runner.main()
+
+
+def test_event_log_is_optional_and_never_raises(tmp_path) -> None:
+    from scripts.live_doctor_4_agents import EventLog
+
+    EventLog().write("stage", event="ignored")  # no path: no-op
+    blocked = tmp_path / "missing-dir" / "events.jsonl"
+    EventLog(blocked).write("stage", event="x")  # OSError is swallowed
+    assert not blocked.exists()
+    log = EventLog(tmp_path / "events.jsonl")
+    log.write("llm_call", kind="field named like the event kind", value=object())  # never raises
+    assert (tmp_path / "events.jsonl").read_text().count("llm_call") == 1

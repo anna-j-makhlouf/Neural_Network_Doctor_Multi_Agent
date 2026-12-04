@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import warnings
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -22,6 +24,14 @@ from neural_network_doctor.graph.research_workflow import (
 )
 from neural_network_doctor.graph.state import DiagnosisFinding, DoctorState, ResearchEvidence
 from neural_network_doctor.utils.gemini import GeminiConfig, GeminiConfigurationError, create_gemini_client
+
+
+@contextmanager
+def _no_sampling_warning():
+    """Fail if the request builder warns (e.g. about ignored temperature)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        yield
 
 
 def _source(source_id: str = "keras_dropout") -> ResearchSource:
@@ -168,7 +178,7 @@ def test_installed_gemini_prepares_research_schema_offline() -> None:
     runnable = client.with_structured_output(ResearchReport, method="json_schema")
     bound = runnable.steps[0]
     params = {key: value for key, value in bound.kwargs.items() if key != "ls_structured_output_format"}
-    with pytest.warns(UserWarning, match="fixed sampling defaults"):
+    with _no_sampling_warning():
         request = client._prepare_request(
             research_messages(_state(), [_source()]), max_output_tokens=768, **params
         )

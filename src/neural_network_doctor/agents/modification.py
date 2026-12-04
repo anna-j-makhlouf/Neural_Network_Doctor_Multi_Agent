@@ -11,6 +11,7 @@ from pydantic import (
     ValidationError, model_validator,
 )
 
+from neural_network_doctor.agents.diagnosis import convergence_assessment
 from neural_network_doctor.agents.research import (
     MAX_DIAGNOSIS_EVIDENCE_CHARS, MAX_DIAGNOSIS_FINDINGS,
     MAX_DIAGNOSIS_ISSUE_CHARS, MAX_DIAGNOSIS_SUMMARY_CHARS,
@@ -172,7 +173,17 @@ gradient_clipping: {"clipnorm": positive finite float}; preserve the optimizer a
 momentum: {"momentum": finite float from 0 to 1}; only when the current optimizer is SGD.
 adam_beta: {"beta_1": optional finite float >= 0 and < 1, "beta_2": optional finite float >= 0 and < 1}; supply at least one, only for Adam or AdamW.
 early_stopping: {"monitor": "val_loss" or "val_accuracy", "patience": integer
-1..10, "restore_best_weights": boolean}.
+1..10, "restore_best_weights": boolean}. Early stopping changes the model only if
+it stops before the last epoch or (with restore_best_weights) the best epoch is
+not the last one; with few epochs and steadily improving validation metrics it
+has no effect. Past results report early_stopping_had_effect.
+training_epochs is chosen by the user and fixed for the baseline and every
+candidate so comparisons stay fair; you cannot change it. baseline_convergence
+is computed by Python. When its status is 'not_converged' the baseline was
+still learning when training ended: prefer changes that help the model learn
+faster within the same budget (for example a higher learning_rate or a
+different optimizer) over adding regularization or reducing capacity, and say
+in the summary that re-running with more epochs is worth trying.
 These parameters are experimental choices, not validated optima. No model is
 modified or trained by this agent."""
 
@@ -233,6 +244,9 @@ def modification_messages(state: DoctorState) -> list[SystemMessage | HumanMessa
         "baseline_architecture_summary": state.architecture_summary,
         "optimization_objective": objective.model_dump(mode="json") if objective else None,
         "baseline_learning_rate": state.baseline_learning_rate,
+        "training_epochs": (state.experiment_protocol.training_epochs
+                            if state.experiment_protocol is not None else None),
+        "baseline_convergence": convergence_assessment(state.training_history),
         "build_on_best": state.build_on_best,
         "best_architecture_summary": state.best_architecture_summary,
         "best_learning_rate": state.best_learning_rate,
@@ -241,7 +255,9 @@ def modification_messages(state: DoctorState) -> list[SystemMessage | HumanMessa
         "previous_attempts": [item.model_dump(mode="json") for item in state.attempted_modifications[-3:]],
         "experiment_results": [
             {"experiment_number": item.experiment_number,
-             "validation_metrics": item.validation_metrics.model_dump(mode="json", exclude_none=True)}
+             "validation_metrics": item.validation_metrics.model_dump(mode="json", exclude_none=True),
+             "epochs_completed": item.epochs_completed,
+             "early_stopping_had_effect": item.early_stopping_had_effect}
             for item in state.experiment_history[-3:]
         ],
         "evaluation_summary": state.evaluation_summary,

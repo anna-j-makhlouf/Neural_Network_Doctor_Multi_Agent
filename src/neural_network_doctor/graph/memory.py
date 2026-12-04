@@ -42,6 +42,36 @@ class CheckpointInfo:
     checkpoint_ids: tuple[str, ...]
 
 
+def _state_model_types() -> list[tuple[str, str]]:
+    """Every Pydantic model that can appear inside a checkpointed DoctorState."""
+    import inspect
+
+    from pydantic import BaseModel
+
+    from neural_network_doctor.graph import state as state_module
+    from neural_network_doctor.utils import metrics as metrics_module
+
+    allowed: list[tuple[str, str]] = []
+    for module in (state_module, metrics_module):
+        for name, value in vars(module).items():
+            if (inspect.isclass(value) and issubclass(value, BaseModel)
+                    and value.__module__ == module.__name__):
+                allowed.append((module.__name__, name))
+    return sorted(allowed)
+
+
+def make_checkpointer() -> InMemorySaver:
+    """MemorySaver whose serializer explicitly allows the project's state models.
+
+    LangGraph warns that deserializing unregistered types from checkpoints will
+    be blocked in a future version; listing them keeps restoration working and
+    blocks any other custom type.
+    """
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    return InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=_state_model_types()))
+
+
 def thread_config(thread_id: str) -> dict[str, dict[str, str]]:
     """Build a LangGraph config from a trusted application session ID."""
     if (

@@ -65,6 +65,15 @@ EVIDENCE RULES
 - Treat missing architecture or dataset details as UNKNOWN, not absent.
 - When giving numerical observations, name their source and metric; modest
   rounding is fine. Use provided computed observations when available.
+- training_history.observations.convergence is computed by Python. When its
+  status is 'not_converged', the model was still learning when training ended:
+  report it as possibly undertrained within the epoch budget, and do NOT call a
+  training-validation accuracy gap 'overfitting' unless validation loss is
+  rising. The epoch budget is chosen by the user and kept identical for every
+  candidate so comparisons stay fair; say that re-running with more epochs is
+  worth trying. 'stalled' means training hardly progressed at all: do not call
+  it overfitting or convergence. Use 'overfitting_signal' as supporting
+  evidence for overfitting.
 - Do not invent experimental results, claim that a change has improved the
   model, or propose executable modifications. Your task is diagnosis, not
   model editing or evaluation.
@@ -102,6 +111,76 @@ class DiagnosisReport(BaseModel):
 def _finite_difference(left: float, right: float) -> float | None:
     difference = left - right
     return difference if math.isfinite(difference) else None
+
+
+# Training loss falling by at least this fraction in the final epoch means the
+# run was still learning when the fixed epoch budget ended.
+CONVERGENCE_MIN_RELATIVE_DROP = 0.03
+# Training loss falling by less than this fraction over the whole run means
+# training hardly progressed at all.
+STALLED_MAX_TOTAL_DROP = 0.05
+
+CONVERGENCE_MEANINGS = {
+    "stalled": (
+        "Training loss barely changed over the whole run: the model is hardly learning "
+        "(for example a learning rate far too low, or a data or scaling problem)."
+    ),
+    "not_converged": (
+        "Training loss fell by 3% or more in the final epoch and validation loss "
+        "was not rising: the model was probably still learning when the fixed epoch budget ended."
+    ),
+    "overfitting_signal": (
+        "Validation loss rose over the last two epochs while training loss fell."
+    ),
+    "no_clear_signal": (
+        "Training loss fell by less than 3% in the final epoch and validation loss did not rise "
+        "over the last two epochs."
+    ),
+}
+
+
+def _relative_drop(previous: float, current: float) -> float | None:
+    if not (math.isfinite(previous) and math.isfinite(current)) or previous <= 0:
+        return None
+    return (previous - current) / previous
+
+
+def convergence_assessment(history: Any) -> dict[str, object] | None:
+    """Python-computed convergence status of one training history.
+
+    Separates a run that was cut off while still learning (undertrained within
+    the fixed epoch budget) from one whose validation loss is rising.
+    Returns None when the history is too short or not finite.
+    """
+    train = getattr(history, "training_loss", None)
+    if not train or len(train) < 2:
+        return None
+    train_drop = _relative_drop(train[-2], train[-1])
+    if train_drop is None:
+        return None
+    total_drop = _relative_drop(train[0], train[-1])
+    result: dict[str, object] = {
+        "training_loss_relative_drop_whole_run": total_drop,
+        "training_loss_relative_drop_last_epoch": train_drop,
+        "training_loss_still_falling": train_drop >= CONVERGENCE_MIN_RELATIVE_DROP,
+    }
+    val = getattr(history, "validation_loss", None)
+    val_rising = False
+    if val and len(val) >= 2 and all(math.isfinite(value) for value in val[-3:]):
+        result["validation_loss_best_at_final_epoch"] = val[-1] == min(val)
+        val_rising = len(val) >= 3 and val[-3] < val[-2] < val[-1]
+        result["validation_loss_rose_last_two_epochs"] = val_rising
+    if total_drop is not None and total_drop < STALLED_MAX_TOTAL_DROP:
+        status = "stalled"
+    elif val_rising and train[-1] < train[-2]:
+        status = "overfitting_signal"
+    elif train_drop >= CONVERGENCE_MIN_RELATIVE_DROP and not val_rising:
+        status = "not_converged"
+    else:
+        status = "no_clear_signal"
+    result["status"] = status
+    result["meaning"] = CONVERGENCE_MEANINGS[status]
+    return result
 
 
 def _series_evidence(history: Any) -> dict[str, object]:
@@ -156,6 +235,10 @@ def _series_evidence(history: Any) -> dict[str, object]:
     if accuracy:
         best = max(accuracy)
         observations["best_validation_accuracy"] = {"value": best, "epoch": accuracy.index(best) + 1}
+
+    convergence = convergence_assessment(history)
+    if convergence is not None:
+        observations["convergence"] = convergence
 
     result["observations"] = observations
     return result

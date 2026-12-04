@@ -73,15 +73,15 @@ def test_gemini_list_content_preserves_real_tool_call_execution(content: list[ob
     assert response.model_dump(mode="python") == original
 
 
-def test_diagnosis_permission_executes_observation_but_not_retrieval() -> None:
+def test_diagnosis_holds_no_tools_and_cannot_execute_any() -> None:
     calls: list[int] = []
     registry = _registry(calls)
-    messages = execute_tool_calls(
-        _message((OBSERVATION_TOOL, {}, "diagnosis_call")),
-        agent="diagnosis", registry=registry,
-    )
-    assert messages[0].tool_call_id == "diagnosis_call"
-    assert json.loads(messages[0].content)["diagnosis_findings"][0]["issue"] == "Possible overfitting"
+    for name in (OBSERVATION_TOOL, RETRIEVAL_TOOL):
+        with pytest.raises(ToolExecutionError) as caught:
+            execute_tool_calls(
+                _message((name, {}, "diagnosis_call")), agent="diagnosis", registry=registry,
+            )
+        assert caught.value.code == "unauthorized_tool"
     assert calls == []
 
 

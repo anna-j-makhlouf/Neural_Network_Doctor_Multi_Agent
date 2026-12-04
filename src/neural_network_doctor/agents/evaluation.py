@@ -38,6 +38,13 @@ class ExperimentComparison:
     score: Decimal
     difference_from_baseline: Decimal
     outcome: Outcome
+    # When a candidate was built on an earlier measured configuration
+    # (build_on_best), its added operation is judged against that parent.
+    parent_label: str = "baseline"
+    difference_from_parent: Decimal | None = None
+    outcome_vs_parent: Outcome | None = None
+    epochs_completed: int | None = None
+    early_stopping_had_effect: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,13 @@ class EvaluationAssessment:
                     "score": str(item.score),
                     "difference_from_baseline": str(item.difference_from_baseline),
                     "outcome": item.outcome,
+                    "parent": item.parent_label,
+                    "difference_from_parent": (
+                        str(item.difference_from_parent) if item.difference_from_parent is not None else None
+                    ),
+                    "outcome_vs_parent": item.outcome_vs_parent,
+                    "epochs_completed": item.epochs_completed,
+                    "early_stopping_had_effect": item.early_stopping_had_effect,
                 }
                 for item in self.comparisons
             ],
@@ -80,6 +94,10 @@ class EvaluationAssessment:
             "remaining_attempts": self.remaining_attempts,
             "verified_interpretation": self.interpretation,
             "baseline_protocol_asserted_compatible": True,
+            "evidence_basis": (
+                "one training run per configuration, one fixed validation split, "
+                "one seed; no repeated-seed confirmation"
+            ),
         }
 
 
@@ -119,9 +137,29 @@ Return exactly the EvaluationReport fields, with no extra fields:
   verified evidence and available budget.
 - rationale: one nonempty reason for that decision, at most 300 characters.
 
+Each completed experiment names its parent configuration. When the parent is
+an earlier experiment (the candidate added one operation to it), judge whether
+that operation helped by difference_from_parent and outcome_vs_parent, not by
+difference_from_baseline alone: a candidate can beat the baseline only because
+its parent already did.
+
+If early_stopping_had_effect is false, early stopping neither stopped training
+nor restored an earlier epoch's weights: the model is identical to training
+without it, so that experiment tested nothing new. Say so rather than
+crediting or blaming early stopping. (When it is true, early stopping may have
+helped by restoring the best epoch even without stopping.)
+
 Use the supplied measurements and failures. Do not invent measurements for
 failed attempts, claim access to a test set that was not supplied, or promise
 future improvement. Return structured output only.
+
+CALIBRATION: each comparison is one training run per configuration on one
+fixed validation split with one seed (see evidence_basis). Such evidence can
+show an observed difference, not establish its cause or reliability. Never use
+"prove", "proves", "proven", "confirm", "confirms", "confirming",
+"guarantee", or "definitely". Prefer "observed", "suggests" or "is
+consistent with", and mention when a difference could reflect run-to-run
+variation, especially when it is small.
 
 Example ONLY when verified_interpretation is improvement_observed and a further
 attempt is available:
@@ -237,6 +275,7 @@ def assess_evaluation(state: DoctorState) -> EvaluationAssessment:
     baseline = _decimal(raw_baseline)
     candidates = [Candidate("baseline", baseline, state.model_ref)]
     comparisons: list[ExperimentComparison] = []
+    parents = {item.experiment_number: item.parent_model_ref for item in state.attempted_modifications}
     for result in state.experiment_history:
         raw_score = getattr(result.validation_metrics, objective.metric_name)
         if raw_score is None:
@@ -244,11 +283,20 @@ def assess_evaluation(state: DoctorState) -> EvaluationAssessment:
                 f"Experiment {result.experiment_number} has no measured {objective.metric_name}."
             )
         score = _decimal(raw_score)
+        parent_ref = parents.get(result.experiment_number)
+        parent = next((item for item in candidates if parent_ref is not None and item.model_ref == parent_ref), None)
+        if parent is None:
+            parent = candidates[0]  # independent candidates start from the baseline configuration
         comparison = ExperimentComparison(
             experiment_number=result.experiment_number,
             score=score,
             difference_from_baseline=score - baseline,
             outcome=_outcome(score, baseline, objective.direction),
+            parent_label=parent.label,
+            difference_from_parent=score - parent.score,
+            outcome_vs_parent=_outcome(score, parent.score, objective.direction),
+            epochs_completed=result.epochs_completed,
+            early_stopping_had_effect=result.early_stopping_had_effect,
         )
         comparisons.append(comparison)
         candidates.append(Candidate(f"experiment_{result.experiment_number}", score, result.model_ref))
@@ -290,6 +338,18 @@ def assess_evaluation(state: DoctorState) -> EvaluationAssessment:
             f"{_display(comparison.score)}; difference from baseline: {delta_text}; "
             f"{comparison.outcome}."
         )
+        if comparison.parent_label != "baseline":
+            findings.append(
+                f"Experiment {comparison.experiment_number} was built on {comparison.parent_label}; "
+                f"difference from that parent: {_signed(comparison.difference_from_parent)}; "
+                f"{comparison.outcome_vs_parent} relative to its parent."
+            )
+        if comparison.early_stopping_had_effect is False:
+            ran = f"all {comparison.epochs_completed} epochs" if comparison.epochs_completed else "every epoch"
+            findings.append(
+                f"Experiment {comparison.experiment_number}: early stopping was active but had no effect "
+                f"({ran} ran and the last epoch was already the best), so it did not change the model."
+            )
     for number in sorted(failure.experiment_number for failure in state.failed_experiments):
         findings.append(f"Attempt {number} failed; no validation result was measured.")
     findings.append(

@@ -340,3 +340,67 @@ def test_tool_mode_is_exclusive_with_manual_and_prefetch_sources() -> None:
         invoke_research_graph(_state(), client_factory=lambda: client,
                               source_provider=lambda state: (_source(),),
                               tool_calling=True, tool_retriever=lambda state: (_source(),))
+
+
+# --- Labelled retrieval fallback (used by the improvement loop) ---------------
+
+from neural_network_doctor.graph.research_workflow import (
+    NO_RETRIEVAL_TOOL, RETRIEVAL_FALLBACK, make_research_node,
+)
+from neural_network_doctor.tools.agent_tools import OBSERVATION_TOOL
+
+
+def _node_result(client: MagicMock, *, fallback: bool, retrieved: list[DoctorState]) -> DoctorState:
+    def retrieve(state: DoctorState):
+        retrieved.append(state)
+        return (_source(),)
+
+    node = make_research_node(client_factory=lambda: client, tool_calling=True,
+                              tool_retriever=retrieve, retrieval_fallback=fallback)
+    state = _state()
+    return state.with_updates(**node(state))
+
+
+@pytest.mark.parametrize("request_message", [
+    _request(OBSERVATION_TOOL),        # live failure mode seen on 2026-12-04
+    AIMessage(content="No tool needed."),  # no tool call at all
+])
+def test_missing_retrieval_falls_back_to_python_query_and_is_labelled(request_message: AIMessage) -> None:
+    retrieved: list[DoctorState] = []
+    result = _node_result(_client(request_message), fallback=True, retrieved=retrieved)
+    assert len(retrieved) == 1  # Python retrieved once with the diagnosis-derived query
+    assert result.research_evidence and not result.errors
+    assert RETRIEVAL_FALLBACK in result.warnings
+    # No ToolMessage is fabricated for the retrieval the model never requested.
+    assert not [m for m in result.messages if isinstance(m, ToolMessage) and m.name == RETRIEVAL_TOOL]
+
+
+def test_without_fallback_missing_retrieval_still_skips() -> None:
+    retrieved: list[DoctorState] = []
+    result = _node_result(_client(_request(OBSERVATION_TOOL)), fallback=False, retrieved=retrieved)
+    assert retrieved == [] and result.research_evidence == []
+    assert NO_RETRIEVAL_TOOL in result.warnings
+
+
+def test_agent_written_query_reaches_the_retriever_interface() -> None:
+    queries: list[str] = []
+
+    class QueryRetriever:
+        top_k = 4
+
+        def __call__(self, state):
+            return ()
+
+        def retrieve(self, state, query):
+            queries.append(query)
+            return (_source(),)
+
+    client = _client(_request(args={"query": "dropout for a widening generalization gap"}))
+    node = make_research_node(client_factory=lambda: client, tool_calling=True,
+                              tool_retriever=QueryRetriever(), retrieval_fallback=True)
+    state = _state()
+    result = state.with_updates(**node(state))
+    assert queries == ["dropout for a widening generalization gap"]
+    assert result.research_evidence and RETRIEVAL_FALLBACK not in result.warnings
+    tool_message = next(m for m in result.messages if isinstance(m, ToolMessage))
+    assert json.loads(tool_message.content)["query"]["used"] == "agent"
