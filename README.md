@@ -178,7 +178,8 @@ calls, no training); it is skipped unless enabled:
 RUN_LIVE_GEMINI=1 python -m pytest tests/live -m live -q
 ```
 
-Full live runs were verified separately with the runner (see `PROJECT_REPORT.md`).
+Full live runs were verified separately with the runner; recorded results for the
+ten test cases are in [`test_cases/README.md`](test_cases/README.md).
 
 ## Cost and limits
 
@@ -219,7 +220,7 @@ src/neural_network_doctor/
 test_cases/                 T01–T10 upload test cases (model + data + expected issue, recorded results)
 tests/                      Offline pytest suite (agent_chain.py and placeholder_graph.py
                             are test-only harness graphs)
-docs/                       Development plan, testing plan, logs and archived task notes
+docs/                       Development plan and testing plan
 ```
 
 ## Limitations and responsible use
@@ -239,7 +240,7 @@ docs/                       Development plan, testing plan, logs and archived ta
 ## Acknowledgements
 
 LangChain, LangGraph, Google Gemini API, TensorFlow/Keras, scikit-learn
-(digits dataset), Chroma, sentence-transformers (`all-MiniLM-L6-v2`),
+(digits, wine and breast-cancer datasets), MNIST (LeCun et al.), Chroma, sentence-transformers (`all-MiniLM-L6-v2`),
 Streamlit. Course examples: [COE549 repository](https://github.com/samer-saabjr/COE549).
 Knowledge-base entries are original summaries citing TensorFlow, Keras and
 Google ML documentation.
