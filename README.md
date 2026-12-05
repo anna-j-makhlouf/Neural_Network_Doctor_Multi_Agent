@@ -73,7 +73,8 @@ Requirements: Python 3.10–3.13 (tested on 3.11), macOS or Linux, ~3 GB disk
 (TensorFlow), and a Google Gemini API key ([Google AI Studio](https://aistudio.google.com/apikey)).
 
 ```bash
-git clone <this repository> && cd LLM-Architecture-Discovery
+git clone https://github.com/anna-j-makhlouf/Neural_Network_Doctor_Multi_Agent.git
+cd Neural_Network_Doctor_Multi_Agent
 python3.11 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
